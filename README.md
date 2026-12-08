@@ -112,7 +112,7 @@ If either port changes, update the corresponding setting. `localhost` and
 | `VITE_ROI_DETECTION_TIMEOUT_MS` | Frontend | Detection deadline in milliseconds; defaults to `930000` (15 minutes plus 30 seconds). Health, upload and delete retain their 70-second deadlines. |
 | `VITE_ENABLE_SEND_TO_TAPEREDPLUS` | Frontend | Set to `true` to re-enable **Send to TaperedPlus** on Project Details; off by default. |
 | `ROI_MODEL` | Backend | `gemini-4-neon` (default; paid-tier Gemini API only), `gemini-4-argon` or `gemini-3.7-flash`. |
-| `ROI_THINKING_LEVEL` | Backend | Neon/Argon reasoning level: `low`, `medium` (default), or `high`. Always sent, so Neon's provider default (`high`) is not used. Not sent to Flash. |
+| `ROI_THINKING_LEVEL` | Backend | Neon/Argon reasoning level: `low` (default), `medium`, or `high`. Always sent, so Neon's provider default (`high`) is not used. `high` exceeds the 120-second outlet/penetration call limits on Neon; see the [thinking-level benchmark](docs/roi-evaluation/neon-thinking-benchmark.md). Not sent to Flash. |
 | `ROI_TEMPERATURE` | Backend | Flash sampling temperature, from `0` to `2`; defaults to `0.5`. Omitted for Neon and Argon. |
 | `ROI_MAX_OUTPUT_TOKENS` | Backend | Thinking and output token budget; defaults to `32768`, with a maximum of `65536`. |
 | `ROI_TIMEOUT_SECONDS` | Backend | Overall detection deadline, including retries; defaults to `900`, with a maximum of `900`. |

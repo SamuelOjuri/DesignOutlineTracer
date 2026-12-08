@@ -27,7 +27,10 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     model: ModelName = DEFAULT_MODEL
-    thinking_level: Literal["low", "medium", "high"] = "medium"
+    # Benchmarked on gemini-4-neon: "low" matched "medium" quality at about a third of the latency;
+    # "high" overran the 120 s crop-call limits and the output-token budget
+    # (docs/roi-evaluation/neon-thinking-benchmark.md).
+    thinking_level: Literal["low", "medium", "high"] = "low"
     temperature: Annotated[float, Field(ge=0, le=2, allow_inf_nan=False)] = 0.5
     allow_live: bool = False
     api_key: SecretStr | None = Field(default=None, exclude=True)

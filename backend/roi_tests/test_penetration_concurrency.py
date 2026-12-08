@@ -474,7 +474,7 @@ class PenetrationPerformanceSettingsTests(unittest.TestCase):
         self.assertEqual(settings.max_provider_calls, 4)
         self.assertEqual(settings.penetration_call_timeout_seconds, 120)
         self.assertEqual(settings.max_annotations, 25)
-        self.assertEqual(settings.thinking_level, "medium")
+        self.assertEqual(settings.thinking_level, "low")
 
     def test_parallel_settings_reject_zero_excessive_and_nonfinite_values(self):
         invalid = {"penetration_crop_concurrency": [0, -1, 9, 1.5],
