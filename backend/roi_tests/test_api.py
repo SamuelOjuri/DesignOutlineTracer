@@ -106,7 +106,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.detect()).status_code, 404)
 
     async def test_selected_model_and_effective_settings_are_reported_for_cached_and_fresh_results(self):
-        for model in ("gemini-4-argon", "gemini-3.7-flash"):
+        for model in ("gemini-4-neon", "gemini-4-argon", "gemini-3.7-flash"):
             with self.subTest(model=model):
                 settings = Settings(model=model, thinking_level="low", temperature=0.25, max_output_tokens=32768)
                 provider = FakeProvider()
@@ -129,7 +129,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(data["run"]["model"], model)
                             self.assertEqual(data["run"]["cached"], index == 1)
                             self.assertEqual(data["run"]["settings"]["max_output_tokens"], 32768)
-                            if model == "gemini-4-argon":
+                            if model != "gemini-3.7-flash":
                                 self.assertNotIn("temperature", data["run"]["settings"])
                                 self.assertEqual(data["run"]["settings"]["thinking_config"], {"thinking_level": "LOW"})
                             else:

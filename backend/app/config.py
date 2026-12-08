@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-from .models import DEFAULT_MODEL, ModelName
+from .models import DEFAULT_MODEL, THINKING_MODELS, ModelName
 
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -99,7 +99,7 @@ class Settings(BaseModel):
     @property
     def generation_settings(self) -> dict:
         settings: dict = {"max_output_tokens": self.max_output_tokens}
-        if self.model == "gemini-4-argon":
+        if self.model in THINKING_MODELS:
             settings["thinking_config"] = {"thinking_level": self.thinking_level.upper()}
         else:
             settings["temperature"] = self.temperature

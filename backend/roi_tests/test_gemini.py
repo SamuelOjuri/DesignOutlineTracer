@@ -30,7 +30,7 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(schema["items"]["required"]), {"label", "box_2d", "roi_id", "subtype", "footprint"})
 
     async def make_call(self, payload=None, status=200, structured=False, max_bytes=262144, chunks=None,
-                        model="gemini-4-argon", thinking_level="medium", temperature=0.5, json_mode=True):
+                        model="gemini-4-neon", thinking_level="medium", temperature=0.5, json_mode=True):
         captured = []
 
         def respond(request):
@@ -71,7 +71,7 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sdk_wire_contract_and_optional_structured_output(self):
         payload = {"candidates": [{"content": {"parts": [{"text": "[]"}]}, "finishReason": "STOP"}]}
-        for model in ("gemini-4-argon", "gemini-3.7-flash"):
+        for model in ("gemini-4-neon", "gemini-4-argon", "gemini-3.7-flash"):
             for structured in (False, True):
                 with self.subTest(model=model, structured=structured):
                     result, captured = await self.make_call(payload, structured=structured, model=model)
@@ -80,7 +80,7 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(model, str(captured[0].url))
                     config = json.loads(captured[0].content)["generationConfig"]
                     self.assertEqual(config["maxOutputTokens"], 32768)
-                    if model == "gemini-4-argon":
+                    if model != "gemini-3.7-flash":
                         self.assertNotIn("temperature", config)
                         # The SDK retains proto field names inside thinkingConfig.
                         self.assertEqual(config["thinkingConfig"], {"thinking_level": "MEDIUM"})

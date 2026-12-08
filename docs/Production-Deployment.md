@@ -40,7 +40,7 @@ on the Render web service:
 | `ROI_STORAGE_BUCKET` | Your private bucket name, normally `roi-pages` |
 | `ROI_ALLOW_LIVE` | `true` to enable the existing Gemini features |
 | `GOOGLE_API_KEY` | Your server-side Gemini credential |
-| `ROI_MODEL` | The existing selected model, with access verified for this credential |
+| `ROI_MODEL` | `gemini-4-neon` (the default; requires a paid-tier Gemini API project), with access verified for this credential |
 
 Keep the Root Directory blank so both commands run from the repository root.
 The checked-in `.python-version` selects Python 3.13; remove an older

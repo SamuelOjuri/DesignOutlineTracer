@@ -21,7 +21,7 @@ class ContractTests(unittest.TestCase):
         self.assertNotIn("synthetic-key", repr(Settings(api_key="synthetic-key")))
 
     def test_llm_environment_selects_model_and_generation_limits(self):
-        for model in ("gemini-4-argon", "gemini-3.7-flash"):
+        for model in ("gemini-4-neon", "gemini-4-argon", "gemini-3.7-flash"):
             with self.subTest(model=model), patch.dict(os.environ, {
                 "ROI_MODEL": model, "ROI_THINKING_LEVEL": "low", "ROI_TEMPERATURE": "0.25",
                 "ROI_MAX_OUTPUT_TOKENS": "32768", "ROI_TIMEOUT_SECONDS": "900",
@@ -31,7 +31,7 @@ class ContractTests(unittest.TestCase):
                 self.assertEqual(settings.model, model)
                 self.assertEqual(settings.max_output_tokens, 32768)
                 self.assertEqual(settings.timeout_seconds, 900)
-                if model == "gemini-4-argon":
+                if model != "gemini-3.7-flash":
                     self.assertEqual(settings.generation_settings["thinking_config"], {"thinking_level": "LOW"})
                     self.assertNotIn("temperature", settings.generation_settings)
                 else:

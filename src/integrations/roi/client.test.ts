@@ -26,7 +26,7 @@ function setup(fetcher = vi.fn<typeof fetch>()) {
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe("isolated ROI client", () => {
-  it.each(["gemini-4-argon", "gemini-3.7-flash"])("accepts health and detections for %s", async (model) => {
+  it.each(["gemini-4-neon", "gemini-4-argon", "gemini-3.7-flash"])("accepts health and detections for %s", async (model) => {
     const { fetcher, client } = setup();
     fetcher.mockResolvedValueOnce(jsonResponse({ status: "ready", model, mode: "localhost_only" }));
     expect((await client.health()).model).toBe(model);

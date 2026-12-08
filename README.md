@@ -5,8 +5,8 @@ penetration recommendations. The frontend uses React 18, TypeScript, Vite 5,
 Tailwind, and shadcn/ui.
 
 **The active backend is [`backend/app`](backend/app).** It is a FastAPI
-annotation service using `ROI_MODEL` to select `gemini-4-argon` (default) or
-`gemini-3.7-flash`. It has its own dependency lock and tests. All new
+annotation service using `ROI_MODEL` to select `gemini-4-neon` (default),
+`gemini-4-argon` or `gemini-3.7-flash`. It has its own dependency lock and tests. All new
 application-backend work belongs in this package. It contains
 the ROI implementation; the former extraction backend has been retired and is
 not imported or called by the ROI workflow.
@@ -67,7 +67,7 @@ py -3.13 -m venv backend/app/.venv
 In a backend terminal, start the service with live model calls disabled:
 
 ```powershell
-$env:ROI_MODEL = "gemini-4-argon"
+$env:ROI_MODEL = "gemini-4-neon"
 $env:ROI_ALLOW_LIVE = "false"
 $env:ROI_ALLOWED_ORIGINS = "http://127.0.0.1:8081"
 & ./backend/app/.venv/Scripts/python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8080 --workers 1 --no-proxy-headers --no-access-log
@@ -81,7 +81,7 @@ Invoke-RestMethod http://127.0.0.1:8080/api/roi/v1/health
 ```
 
 With live calls disabled, health returns HTTP 200 with `status: not_configured`,
-`model: gemini-4-argon`, and `mode: localhost_only`. Detection requests return
+`model: gemini-4-neon`, and `mode: localhost_only`. Detection requests return
 `provider_not_configured`; the offline service does not fabricate detections.
 Health never calls Gemini, and `status: ready` only indicates local provider
 configuration, not verified model access.
@@ -111,9 +111,9 @@ If either port changes, update the corresponding setting. `localhost` and
 | `VITE_ROI_API_BASE_URL` | Frontend | Loopback API origin, such as `http://127.0.0.1:8080`, without the `/api/roi/v1` suffix. |
 | `VITE_ROI_DETECTION_TIMEOUT_MS` | Frontend | Detection deadline in milliseconds; defaults to `930000` (15 minutes plus 30 seconds). Health, upload and delete retain their 70-second deadlines. |
 | `VITE_ENABLE_SEND_TO_TAPEREDPLUS` | Frontend | Set to `true` to re-enable **Send to TaperedPlus** on Project Details; off by default. |
-| `ROI_MODEL` | Backend | `gemini-4-argon` (default) or `gemini-3.7-flash`. |
-| `ROI_THINKING_LEVEL` | Backend | Argon reasoning level: `low`, `medium` (default), or `high`. Not sent to Flash. |
-| `ROI_TEMPERATURE` | Backend | Flash sampling temperature, from `0` to `2`; defaults to `0.5`. Omitted for Argon. |
+| `ROI_MODEL` | Backend | `gemini-4-neon` (default; paid-tier Gemini API only), `gemini-4-argon` or `gemini-3.7-flash`. |
+| `ROI_THINKING_LEVEL` | Backend | Neon/Argon reasoning level: `low`, `medium` (default), or `high`. Always sent, so Neon's provider default (`high`) is not used. Not sent to Flash. |
+| `ROI_TEMPERATURE` | Backend | Flash sampling temperature, from `0` to `2`; defaults to `0.5`. Omitted for Neon and Argon. |
 | `ROI_MAX_OUTPUT_TOKENS` | Backend | Thinking and output token budget; defaults to `32768`, with a maximum of `65536`. |
 | `ROI_TIMEOUT_SECONDS` | Backend | Overall detection deadline, including retries; defaults to `900`, with a maximum of `900`. |
 | `ROI_OUTLET_CALL_TIMEOUT_SECONDS` | Backend | Deadline for each outlet-detection model call; a stalled call is abandoned and retried once within `ROI_TIMEOUT_SECONDS`. Defaults to `120`, with a maximum of `900`. |
@@ -165,7 +165,7 @@ Keep the browser detection deadline longer than the backend deadline, and the
 page/session lifetimes long enough to finish detection. Responses and cached runs
 record the selected model and the effective generation settings.
 
-Argon omits sampling parameters and uses the larger token/time budgets recommended
+Neon and Argon omit sampling parameters and use the larger token/time budgets recommended
 in [Google's migration guide](https://ai.google.dev/gemini-api/docs/latest-model#migration-checklist).
 The offline `backend/roi_reference` package retains its original Flash baseline;
 it does not configure the application service.

@@ -35,7 +35,7 @@ services:
       - key: ROI_ALLOW_LIVE
         value: "true"
       - key: ROI_MODEL
-        value: gemini-4-argon
+        value: gemini-4-neon
       - key: ROI_TIMEOUT_SECONDS
         value: "900"
       - key: ROI_PAGE_TTL_SECONDS
