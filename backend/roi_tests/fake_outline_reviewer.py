@@ -1,14 +1,17 @@
 """Offline, one-step reviewer double for exercising the public message boundary."""
 from hashlib import sha256
 from io import BytesIO
+from typing import Callable
 
 from PIL import Image
 
-from backend.app.outline_models import OutlineInput
+from backend.app.outline_models import OutlineInput, OutlineResponse
+from backend.app.outline_review_actions import FinishReview
 from backend.app.outline_review_models import (
     OutlineReviewContinue, OutlineReviewNeedsEvidence, OutlineReviewResult, OutlineReviewStart,
     ReviewIdentity, ReviewTile, ReviewTileRequest,
 )
+from backend.app.outline_review_tools import OutlineReviewTools
 
 
 class FakeOutlineReviewer:
@@ -30,7 +33,9 @@ class FakeOutlineReviewer:
         )
         return self.pending.model_copy(deep=True)
 
-    def resume(self, request: OutlineReviewContinue, parts: dict[str, bytes], now_ms: int) -> OutlineReviewResult:
+    def resume(self, request: OutlineReviewContinue, parts: dict[str, bytes], now_ms: int, *,
+               fitted: OutlineResponse | None = None, page_size: tuple[int, int] | None = None,
+               script: Callable[[OutlineReviewTools], FinishReview] | None = None) -> OutlineReviewResult:
         pending = self.pending
         if not pending or self.started_at_ms is None or now_ms >= pending.expires_at_ms:
             self.pending = None
@@ -49,8 +54,18 @@ class FakeOutlineReviewer:
                     raise ValueError("review_image_mismatch")
                 image.verify()
 
-        # The scripted reviewer never edits geometry or calls a provider.
         self.pending = None
+        if available and script is not None:
+            if fitted is None or page_size is None:
+                raise ValueError("missing_review_original")
+            start = OutlineReviewStart(schema_version=request.schema_version, outline=self.base,
+                                       upload_id=self.upload_id, request_id=pending.identity.review_id)
+            tools = OutlineReviewTools(start, fitted, page_size, strokes=tile.strokes,
+                                       truncated=tile.vector_status == "truncated")
+            tools.initial_views()
+            return tools.finish(script(tools), request_id=request.request_id,
+                                duration_ms=now_ms - self.started_at_ms)
+
         return OutlineReviewResult(
             schema_version=request.schema_version, request_id=request.request_id, identity=pending.identity,
             status="unchanged" if available else "inconclusive",

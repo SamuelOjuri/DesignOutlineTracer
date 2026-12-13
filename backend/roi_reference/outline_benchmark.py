@@ -20,7 +20,7 @@ from typing import Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .contracts import ReferenceError, validate_box
-from .outline_metrics import score_outline
+from .outline_metrics import MAX_HEADING_ERROR_DEGREES, MIN_TURN_DEGREES, score_outline
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -249,21 +249,16 @@ def _production(**options) -> Callable:
     def run(context: dict, record: dict):
         from backend.app.outline_geometry import refine_outline_polygons
 
-        result = refine_outline_polygons(context["png"], context["case"].roi_box, record["crop"], record["polygons"],
-                                         context["vectors"], boundary_policy=context["case"].boundary_policy, **options)
-        if not result["proposals"]:
-            return None, result["status"]
-        return [[(point["x"], point["y"]) for point in proposal["points"]] for proposal in result["proposals"]], None
+        return refine_outline_polygons(context["png"], context["case"].roi_box, record["crop"], record["polygons"],
+                                       context["vectors"], boundary_policy=context["case"].boundary_policy, **options)
     return run
 
 
 def _side_aware(context: dict, record: dict):
     from .outline_side_aware import side_aware_refine
 
-    result = side_aware_refine(context["png"], context["case"].roi_box, record["crop"], record["polygons"], context["vectors"])
-    if not result["proposals"]:
-        return None, result["status"]
-    return [[(point["x"], point["y"]) for point in proposal["points"]] for proposal in result["proposals"]], None
+    return side_aware_refine(context["png"], context["case"].roi_box, record["crop"],
+                             record["polygons"], context["vectors"])
 
 
 VARIANTS: dict[str, Callable] = {
@@ -274,20 +269,63 @@ VARIANTS: dict[str, Callable] = {
 }
 
 
+def _replay(name, context, record):
+    """Preserve fitter evidence alongside the exact rings passed to the scorer."""
+    if record.get("outcome") != "parsed":
+        return [], f"{record.get('outcome')}:{(record.get('error') or {}).get('category')}", None
+    if record.get("roi_too_tight"):
+        return [], "model_roi_too_tight", None
+    if not record.get("polygons"):
+        return [], "no_outline", None
+    try:
+        result = VARIANTS[name](context, record)
+    except Exception as error:  # Variant errors are results, not harness crashes.
+        return [], getattr(error, "code", type(error).__name__), None
+    if isinstance(result, tuple):  # Model and offline comparison variants with no edge evidence.
+        rings, failure = result
+        return (rings or []) if failure is None else [], failure, None
+    rings = [[(p["x"], p["y"]) for p in proposal["points"]] for proposal in result["proposals"]]
+    return rings, None if rings else result["status"], result
+
+
+def _baseline_run(record, rings, fit, row):
+    """Deterministic geometry only. Timings and provider text do not belong in the baseline."""
+    components = []
+    for index, ring in enumerate(rings):
+        proposal = fit["proposals"][index] if fit else {}
+        warnings = proposal.get("warnings", [])
+        # The experimental OpenCV pass changes coordinates without remeasuring support.
+        edges = None if "side_aware_reselection" in warnings else proposal.get("edges")
+        components.append({"ring": ring, "warnings": warnings, "edges": edges})
+    return {
+        "captured_at": record["captured_at"], "model": record.get("model"),
+        "thinking_level": record.get("thinking_level"), "failure": row["failure"],
+        "status": fit["status"] if fit else ("failed" if row["failure"] else record["outcome"]),
+        "warnings": fit.get("warnings", []) if fit else [], "components": components,
+        "scores": {key: value for key, value in row.items()
+                   if key not in ("ms", "failure") and not (isinstance(value, float) and not math.isfinite(value))},
+    }
+
+
 def score(variants: list[str] | None = None, *, manifest_path: Path = MANIFEST, cache: Path = PRIVATE,
-          tolerances: tuple[float, ...] = (2., 5.), since: str | None = None) -> dict:
-    """Score each variant on the same captured model outlines; failures count as zero overlap."""
+          tolerances: tuple[float, ...] = (2., 5.), since: str | None = None,
+          baseline_path: Path | None = None) -> dict:
+    """Score saved replies. A failed run misses the full reference, including all turns."""
     manifest = load_outline_manifest(manifest_path)
     chosen = variants or list(VARIANTS)
     unknown = set(chosen) - set(VARIANTS)
     if unknown:
         raise ReferenceError("unknown_outline_variant")
-    report = {"provisional": any(case.status != "reviewed" for case in manifest.cases),
-              "tolerances_px": list(tolerances), "cases": {}, "overall": {}}
+    settings = {"provisional": any(case.status != "reviewed" for case in manifest.cases),
+                "tolerances_px": list(tolerances), "min_turn_degrees": MIN_TURN_DEGREES,
+                "max_heading_error_degrees": MAX_HEADING_ERROR_DEGREES}
+    report = {**settings, "cases": {}, "overall": {}}
+    baseline = {}
     totals: dict[str, list[dict]] = {name: [] for name in chosen}
     for case in manifest.cases:
         records = load_captures(case.id, cache, since=since)
-        usable = [record for record in records if record.get("outcome") == "parsed" and not record.get("roi_too_tight")]
+        usable = [record for record in records if record.get("outcome") == "parsed"
+                  and not record.get("roi_too_tight") and record.get("polygons")]
         context = None
         if usable:
             png = page_png(case, cache)
@@ -305,30 +343,33 @@ def score(variants: list[str] | None = None, *, manifest_path: Path = MANIFEST, 
         case_report = {"captures": len(records), "usable": len(usable),
                        "parsed_by_mode": {mode: f"{parsed}/{total}" for mode, (parsed, total) in sorted(by_mode.items())},
                        "variants": {}}
+        if baseline_path is not None:
+            baseline[case.id] = {"source_sha256": case.source_sha256, "page_index": case.page_index,
+                                 "roi_box": case.roi_box, "boundary_policy": case.boundary_policy,
+                                 "reference_rings": reference, "variants": {name: [] for name in chosen}}
         for name in chosen:
             rows = []
             for record in records:
                 started = time.perf_counter()
-                if record.get("outcome") != "parsed":
-                    rings, failure = None, f"{record.get('outcome')}:{(record.get('error') or {}).get('category')}"
-                elif record.get("roi_too_tight"):
-                    rings, failure = None, "model_roi_too_tight"
-                else:
-                    try:
-                        rings, failure = VARIANTS[name](context, record)
-                    except Exception as error:  # Variant errors are results, not harness crashes.
-                        rings, failure = None, getattr(error, "code", type(error).__name__)
+                rings, failure, fit = _replay(name, context, record)
                 elapsed = (time.perf_counter() - started) * 1000
-                row = {"failure": failure, "ms": elapsed}
-                if rings:
-                    row.update(score_outline(rings, reference, tolerances).as_dict())
-                else:
-                    row.update(iou=0., boundary_f1={f"{t:g}px": 0. for t in tolerances})
+                metrics = score_outline(rings, reference, tolerances)
+                if not metrics.vertices and failure is None:
+                    failure = "no_outline"
+                row = {"failure": failure, "ms": elapsed, **metrics.as_dict()}
                 rows.append(row)
+                if baseline_path is not None:
+                    baseline[case.id]["variants"][name].append(_baseline_run(record, rings, fit, row))
             case_report["variants"][name] = _aggregate(rows, tolerances)
             totals[name].extend(rows)
         report["cases"][case.id] = case_report
     report["overall"] = {name: _aggregate(rows, tolerances) for name, rows in totals.items()}
+    if baseline_path is not None:
+        from backend.app.outline_geometry import ALGORITHM_VERSION
+
+        snapshot = {"schema_version": "outline-baseline-1", "algorithm_version": ALGORITHM_VERSION,
+                    **settings, "cases": baseline}
+        baseline_path.write_text(json.dumps(snapshot, indent=2, allow_nan=False), encoding="utf-8")
     return report
 
 
@@ -337,13 +378,20 @@ def _aggregate(rows: list[dict], tolerances) -> dict:
         return {"n": 0}
     scored = [row for row in rows if row["failure"] is None]
     keys = [f"{t:g}px" for t in tolerances]
-    mean = lambda values: round(statistics.fmean(values), 4) if values else None
+
+    def mean(values):
+        return round(statistics.fmean(values), 4) if values else None
+
     finite = [row["hausdorff"] for row in scored if math.isfinite(row["hausdorff"])]
     return {
         "n": len(rows), "failures": len(rows) - len(scored),
         "iou": mean([row["iou"] for row in rows]),
         "iou_success": mean([row["iou"] for row in scored]),
         **{f"boundary_f1_{key}": mean([row["boundary_f1"][key] for row in rows]) for key in keys},
+        **{f"{metric}_{key}": sum(row[metric][key] for row in rows)
+           for metric in ("true_turns", "false_turns", "lost_turns") for key in keys},
+        "excess_area_px2_mean": mean([row["excess_area_px2"] for row in rows]),
+        "missing_area_px2_mean": mean([row["missing_area_px2"] for row in rows]),
         "hausdorff_median": round(statistics.median(finite), 2) if finite else None,
         "mean_distance": mean([row["mean_distance"] for row in scored if math.isfinite(row["mean_distance"])]),
         "vertices_mean": mean([row["vertices"] for row in scored]),
@@ -378,6 +426,8 @@ def markdown(report: dict) -> str:
     header = ("| Case | Variant | n | Failures | IoU (failures = 0) | IoU (successes) | "
               + " | ".join(f"Boundary F1 @{key}" for key in keys) + " | Median Hausdorff px | Mean distance px | ms |")
     lines = [header, "|" + "---|" * (9 + len(keys))]
+    turns = ["| Case | Variant | Tolerance | True turns | False turns | Lost turns |",
+             "|---|---|---|---|---|---|"]
     sections = list(report["cases"].items()) + [("**overall**", {"variants": report["overall"]})]
     for case_id, case in sections:
         for name, value in case["variants"].items():
@@ -387,6 +437,13 @@ def markdown(report: dict) -> str:
                      *[value[f"boundary_f1_{key}"] for key in keys], value["hausdorff_median"],
                      value["mean_distance"], value["ms_mean"]]
             lines.append("| " + " | ".join("—" if cell is None else str(cell) for cell in cells) + " |")
+            for key in keys:
+                turns.append(f"| {case_id} | {name} | {key} | {value[f'true_turns_{key}']} | "
+                             f"{value[f'false_turns_{key}']} | {value[f'lost_turns_{key}']} |")
+    lines.extend(["", "Turn totals across captures. Failed runs lose every reference turn.", "",
+                  *turns, "", f"Turns of at least {report['min_turn_degrees']:g} degrees match one-to-one within the "
+                  f"stated distance when both edge headings agree within {report['max_heading_error_degrees']:g} degrees "
+                  "and both corners bend the same way."])
     lines.append("\nParsed / captured, by JSON mode: " + "; ".join(
         f"{case_id} {case['parsed_by_mode']}" for case_id, case in report["cases"].items()))
     if report["provisional"]:

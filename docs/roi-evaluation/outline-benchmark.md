@@ -39,6 +39,9 @@ $env:ROI_JSON_MODE = "true"
 # Offline: re-parse every capture with the current parser and score the variants.
 & ./backend/roi_reference/.venv/Scripts/python.exe -m backend.roi_reference outline-score --markdown
 
+# Freeze the fitted geometry and scores for the December captures locally.
+& ./backend/roi_reference/.venv/Scripts/python.exe -m backend.roi_reference outline-score --variant production+shapely --since 2026-12-08 --baseline-output docs/roi-evaluation/private/outline/phase0-turns-v8.json --markdown
+
 # Offline: review sheets (overview plus zoomed corners) for each reference.
 & ./backend/roi_reference/.venv/Scripts/python.exe -m backend.roi_reference outline-review
 ```
@@ -80,6 +83,60 @@ references before its result is relied on.
   controls.
 - **Hausdorff / mean distance**: worst and average boundary distance, in pixels.
 - **ms**: geometry time per outline in the harness, excluding the model call.
+
+### Turn scoring and reproducible baselines
+
+The offline scorer counts turns at **2 and 5 source pixels**. A true turn is
+a matched corner. A false turn is an unmatched prediction. A lost turn is an
+unmatched reference corner. A misplaced corner can therefore count once in
+each error column. These are totals across captures, including failures. A
+failed or empty outline loses all reference turns for that capture.
+
+The scorer uses the individual exterior rings before the area union. It
+ignores repeated closing points, consecutive duplicates and direction
+changes under 5 degrees. Short perpendicular returns still count. It
+normalises winding, matches convex corners to convex corners and reflex
+corners to reflex corners, and requires both adjoining edge directions to
+agree within 15 degrees. The 5 and 15 degree thresholds are provisional.
+At each distance tolerance, the scorer maximises the number of compatible
+one-to-one corner matches, pairing each roof with at most one other roof.
+Changing ring start, winding or component order leaves the counts unchanged.
+
+For example, adding a 1 by 20 px notch to a 200 by 200 px square gives
+0.9995 IoU and perfect boundary F1 at 2 px. It still creates four false
+turns. Removing the same notch from a genuinely stepped reference loses
+four turns. Moving it elsewhere can produce both errors at unchanged area.
+
+The JSON summary includes `true_turns_2px`, `false_turns_2px` and
+`lost_turns_2px` and their 5 px equivalents, plus separate mean excess and
+missing areas in square pixels. The optional `--baseline-output` file keeps
+the reference and predicted rings, warnings, edge support and scores for
+each capture. Edge index `i` spans vertex `i` to the next vertex, including
+closure. Missing edge evidence is recorded as null for raw model rings and
+for OpenCV changes without remeasured support. The snapshot excludes
+timings and provider text so repeat runs on fixed inputs can be compared
+byte for byte. Keep it in the ignored private directory.
+
+### December 2026 turn baseline
+
+The 13 December offline replay used the 12 saved `gemini-4-neon` low
+thinking-level replies from the [8 December benchmark](neon-thinking-benchmark.md),
+three per case. The figures below use `production+shapely` with the v8 fitter.
+All 12 runs returned outlines. All four reference shapes still await review.
+
+| Case | True @2px | False @2px | Lost @2px | True @5px | False @5px | Lost @5px |
+|---|---:|---:|---:|---:|---:|---:|
+| 251004 terrace | 7 | 11 | 11 | 12 | 6 | 6 |
+| TP17221 roof | 27 | 9 | 9 | 27 | 9 | 9 |
+| TP17202 north | 7 | 9 | 5 | 10 | 6 | 2 |
+| TP17202 south | 6 | 18 | 6 | 6 | 18 | 6 |
+| **Total** | **47** | **47** | **31** | **55** | **39** | **23** |
+
+On TP17202 south, each eight-turn outline matched two of the four reference
+corners at both distances. Six predicted corners went unmatched and two
+reference corners were missing. Subtracting the vertex counts alone would
+only show four extra corners. To reproduce this table, filter the December
+baseline file to `thinking_level == "low"` before summing the run scores.
 
 ## Results (26 captures, 2026-11-02)
 

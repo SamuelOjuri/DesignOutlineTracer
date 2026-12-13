@@ -49,6 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     outline_score.add_argument("--variant", action="append", dest="variants")
     outline_score.add_argument("--since", help="Only captures at or after this ISO timestamp")
     outline_score.add_argument("--output", type=Path, help="Also write the JSON report here")
+    outline_score.add_argument("--baseline-output", type=Path,
+                               help="Save private per-capture rings, edge support, warnings and scores as JSON")
     outline_score.add_argument("--markdown", action="store_true", help="Print a Markdown table instead of JSON")
     outline_review = commands.add_parser("outline-review", help="Render reference review sheets; never calls a provider")
     outline_review.add_argument("--case", action="append", dest="cases")
@@ -62,7 +64,10 @@ def main(argv: list[str] | None = None) -> int:
             result = capture(arguments.cases, arguments.runs, allow_live=arguments.allow_live,
                              max_calls=arguments.max_calls, env_file=arguments.env_file)
         elif arguments.command == "outline-score":
-            report = score(arguments.variants, since=arguments.since)
+            if (arguments.output and arguments.baseline_output
+                    and arguments.output.resolve() == arguments.baseline_output.resolve()):
+                raise ReferenceError("duplicate_outline_output_path")
+            report = score(arguments.variants, since=arguments.since, baseline_path=arguments.baseline_output)
             if arguments.output:
                 arguments.output.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
             if arguments.markdown:

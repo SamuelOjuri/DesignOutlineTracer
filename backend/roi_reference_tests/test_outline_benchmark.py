@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from backend.roi_reference.contracts import ReferenceError
 from backend.roi_reference.outline_benchmark import (
-    OutlineManifest, capture, load_outline_manifest, review_sheets, roi_vectors, score,
+    OutlineManifest, capture, load_outline_manifest, markdown, review_sheets, roi_vectors, score,
 )
 from backend.roi_reference.outline_metrics import score_outline
 from backend.roi_reference.outline_references import mask_polygon, snap_reference
@@ -39,16 +39,98 @@ class OutlineMetricTests(unittest.TestCase):
         self.assertAlmostEqual(exact.iou, 1)
         self.assertEqual(exact.boundary_f1, {"2px": 1., "5px": 1.})
         self.assertAlmostEqual(exact.hausdorff, 0)
+        self.assertEqual(exact.true_turns, {"2px": 4, "5px": 4})
         shifted = score_outline([[(x + 3, y) for x, y in SQUARE]], [SQUARE])
         self.assertAlmostEqual(shifted.iou, 197 * 200 / (203 * 200))
         self.assertLess(shifted.boundary_f1["2px"], 1)
         self.assertEqual(shifted.boundary_f1["5px"], 1.)
         self.assertAlmostEqual(shifted.hausdorff, 3, places=5)
+        self.assertEqual(shifted.false_turns, {"2px": 4, "5px": 0})
+        self.assertEqual(shifted.lost_turns, {"2px": 4, "5px": 0})
 
     def test_empty_prediction_scores_zero(self):
-        self.assertEqual(score_outline([], [SQUARE]).iou, 0)
+        empty = score_outline([], [SQUARE])
+        self.assertEqual(empty.iou, 0)
+        self.assertEqual(empty.false_turns["2px"], 0)
+        self.assertEqual(empty.lost_turns["2px"], 4)
+        self.assertEqual(empty.missing_area_px2, 40000)
         with self.assertRaises(ValueError):
             score_outline([SQUARE], [])
+
+    def test_false_and_real_returns_even_when_boundary_f1_is_perfect(self):
+        stepped = [SQUARE[0], (150, 100), (150, 101), (170, 101), (170, 100), *SQUARE[1:]]
+        extra = score_outline([stepped], [SQUARE])
+        missing = score_outline([SQUARE], [stepped])
+        for result in (extra, missing):
+            self.assertAlmostEqual(result.iou, .9995)
+            self.assertEqual(result.boundary_f1["2px"], 1.)
+            self.assertEqual(result.true_turns, {"2px": 4, "5px": 4})
+        self.assertEqual(extra.false_turns, {"2px": 4, "5px": 4})
+        self.assertEqual(extra.lost_turns["2px"], 0)
+        self.assertEqual(missing.false_turns["2px"], 0)
+        self.assertEqual(missing.lost_turns, {"2px": 4, "5px": 4})
+        self.assertEqual(extra.missing_area_px2, missing.excess_area_px2)
+        self.assertEqual(extra.missing_area_px2, 20)
+
+    def test_moved_return_has_both_errors_at_identical_vertex_count_and_area(self):
+        def notch(x):
+            return [SQUARE[0], (x, 100), (x, 101), (x+20, 101), (x+20, 100), *SQUARE[1:]]
+
+        result = score_outline([notch(150)], [notch(210)])
+        self.assertEqual(result.area_error, 0)
+        self.assertEqual((result.excess_area_px2, result.missing_area_px2), (20, 20))
+        self.assertEqual((result.true_turns["5px"], result.false_turns["5px"], result.lost_turns["5px"]),
+                         (4, 4, 4))
+
+    def test_opposite_turns_cannot_match_just_because_corners_are_nearby(self):
+        inward = [SQUARE[0], (150, 100), (150, 101), (170, 101), (170, 100), *SQUARE[1:]]
+        outward = [(x, 99 if y == 101 else y) for x, y in inward]
+        result = score_outline([outward], [inward])
+        self.assertEqual(result.true_turns["5px"], 4)
+        self.assertEqual(result.lost_turns["5px"], 4)
+        self.assertEqual(result.false_turns["5px"], 4)
+
+    def test_oblique_ring_start_winding_closure_and_collinear_samples_are_irrelevant(self):
+        diamond = [(0, 25), (25, 0), (50, 25), (25, 50)]
+        sampled = [diamond[2], diamond[1], (15, 10), diamond[0], diamond[0], diamond[3], diamond[2]]
+        result = score_outline([sampled], [diamond], tolerances=(.5,))
+        self.assertEqual(result.true_turns, {"0.5px": 4})
+        self.assertEqual(result.lost_turns["0.5px"], 0)
+        self.assertEqual(result.false_turns["0.5px"], 0)
+
+    def test_shallow_noise_is_ignored_but_different_edge_headings_do_not_match(self):
+        sampled = [SQUARE[0], (200, 101), *SQUARE[1:]]
+        result = score_outline([sampled], [SQUARE])
+        self.assertEqual(result.true_turns["2px"], 4)
+        self.assertEqual(result.false_turns["2px"], 0)
+        # Only the first vertex coincides. Its outgoing edge heads 45 degrees away.
+        skewed = [SQUARE[0], (130, 130), (130, 160), (100, 160)]
+        self.assertEqual(score_outline([skewed], [SQUARE]).true_turns["2px"], 0)
+
+    def test_nearby_turns_have_one_to_one_matches_even_when_first_choice_blocks_another(self):
+        def teeth(x):
+            return [SQUARE[0], (x, 100), (x, 102), (x+1, 102), (x+1, 100),
+                    (x+3, 100), (x+3, 102), (x+4, 102), (x+4, 100), *SQUARE[1:]]
+
+        # The tooth at x=151 can use x=150 or 153. Only x=150 works for x=148.
+        predicted = teeth(148)
+        result = score_outline([predicted[5:] + predicted[:5]], [teeth(150)])
+        self.assertEqual(result.true_turns["2px"], 12)
+        one = predicted[:5] + SQUARE[1:]
+        result = score_outline([predicted], [one])
+        self.assertEqual(result.false_turns["5px"], 4)
+        self.assertEqual(result.lost_turns["5px"], 0)
+
+    def test_only_one_component_can_claim_each_reference_ring(self):
+        other = [(x+201, y) for x, y in SQUARE]
+        exact = score_outline([other[::-1], SQUARE], [SQUARE, other])
+        self.assertEqual(exact.true_turns["2px"], 8)
+        duplicate = score_outline([SQUARE, SQUARE], [SQUARE, other])
+        self.assertEqual((duplicate.false_turns["2px"], duplicate.lost_turns["2px"]), (4, 4))
+        merged = [SQUARE[0], other[1], other[2], SQUARE[3]]
+        result = score_outline([merged], [SQUARE, other])
+        self.assertEqual(result.true_turns["2px"], 2)
+        self.assertEqual(result.lost_turns["2px"], 6)
 
 
 class OutlineReferenceTests(unittest.TestCase):
@@ -113,7 +195,10 @@ class SideAwareTests(unittest.TestCase):
         model = [(97, 97), (703, 97), (703, 503), (97, 503)]
         polygons = [[{"x": (x - crop["x"]) * 1000 / crop["width"], "y": (y - crop["y"]) * 1000 / crop["height"]}
                      for x, y in model]]
-        corners = lambda r: [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+
+        def corners(r):
+            return [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+
         vectors = ring_segments(corners(outer)) + ring_segments(corners(inner))
         # Two equally supported parallel faces: production keeps the model edge and flags it.
         production = refine_outline_polygons(png, box, crop, polygons, vectors, cleanup="shapely")["proposals"][0]
@@ -175,7 +260,29 @@ class OutlineBenchmarkTests(unittest.TestCase):
                     "case_id": "synthetic", "captured_at": "2026-11-02T00:00:00", "json_mode": json_mode,
                     "crop": crop, "outcome": "rejected", "polygons": None, "error": None}))
                 (captures / f"{name}.txt").write_text(text, encoding="utf-8")
-            report = score(["model", "production"], manifest_path=manifest_path, cache=cache)
+            snapshot = cache / "baseline.json"
+            variants = ["model", "production"]
+            report = score(variants, manifest_path=manifest_path, cache=cache, baseline_path=snapshot)
+            original_bytes = snapshot.read_bytes()
+            score(variants, manifest_path=manifest_path, cache=cache, baseline_path=snapshot)
+            self.assertEqual(snapshot.read_bytes(), original_bytes)
+            baseline = json.loads(original_bytes)["cases"]["synthetic"]
+            first, failed = baseline["variants"]["production"]
+            self.assertEqual(first["components"][0]["ring"], baseline["reference_rings"][0])
+            self.assertEqual(len(first["components"][0]["edges"]), 4)
+            self.assertIn("warnings", first)
+            self.assertEqual(first["scores"]["true_turns"]["2px"], 4)
+            self.assertEqual(failed["components"], [])
+            self.assertEqual(failed["scores"]["lost_turns"]["2px"], 4)
+            self.assertNotIn(b"The crop shows a roof", original_bytes)
+            json.dumps(report, allow_nan=False)
+            self.assertIn("| synthetic | production | 2px | 4 | 0 | 4 |", markdown(report))
+
+            # A valid model reply without polygons must count as a failure too.
+            (captures / "2.txt").write_text('{"polygons": [], "roi_too_tight": false}')
+            empty = score(["model"], manifest_path=manifest_path, cache=cache, tolerances=(3.,))
+            self.assertEqual(empty["overall"]["model"]["failures"], 1)
+            self.assertEqual(empty["overall"]["model"]["lost_turns_3px"], 4)
         case = report["cases"]["synthetic"]
         self.assertEqual(case["parsed_by_mode"], {"free": "0/1", "json": "1/1"})
         self.assertTrue(report["provisional"])
@@ -183,6 +290,11 @@ class OutlineBenchmarkTests(unittest.TestCase):
             self.assertEqual(case["variants"][variant]["n"], 2)
             self.assertEqual(case["variants"][variant]["failures"], 1)
             self.assertAlmostEqual(case["variants"][variant]["iou_success"], 1, places=3)
+            for summary in (case["variants"][variant], report["overall"][variant]):
+                self.assertEqual(summary["true_turns_2px"], 4)
+                self.assertEqual(summary["false_turns_2px"], 0)
+                self.assertEqual(summary["lost_turns_2px"], 4)
+                self.assertEqual(summary["missing_area_px2_mean"], 10000)
 
     def test_review_sheets_render_offline_and_reject_unknown_cases(self):
         with tempfile.TemporaryDirectory() as directory:
