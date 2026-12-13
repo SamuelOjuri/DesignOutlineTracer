@@ -10,7 +10,8 @@ Issue IDs are grouped section IDs. Inspecting an unflagged edge or corner
 also makes its section ID available for a decision. All comparisons use the
 two issued anchors in stored order. Keep image bytes separate from metadata.
 """
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from itertools import islice
 from typing import Sequence
 
@@ -35,6 +36,11 @@ from .outline_review_views import SectionImages, render_section
 
 MAX_PATHS = 4
 MAX_TARGETS = 128
+INITIAL_CONTEXT_PX = 24
+# Dense hatching can produce thousands of coincident stroke IDs. Limit the
+# references explicitly issued to the model while measuring all the strokes.
+MAX_TARGET_REFERENCES = 8
+MAX_PATH_REFERENCES = 32
 
 
 @dataclass(frozen=True)
@@ -134,6 +140,8 @@ class OutlineReviewTools:
         self._proposals = tuple(p.model_copy(deep=True) for p in base.proposals)
         self._bounds = g._bounds(request.roi.box_2d, *page_size)
         self._source = None if source is None else g.SourceRaster(source.gray.copy(), source.origin, page_size)
+        self._tiles: dict[tuple[str, Bounds], bytes] = {}
+        self._incomplete: set[str] = set()
         self._snap = g._max_shift(self._bounds)
         self._key = identifier("review", self._identity.model_dump(), draft_revision)
         self._truncated = truncated
@@ -173,26 +181,49 @@ class OutlineReviewTools:
         if self._source is None:
             return None
         labels = tuple(f"C{i}" for i in view.section.indices)
-        return render_section(self._source, view.bounds, view.section.path, labels, draft)
+        return render_section(self._source, view.bounds, view.section.path, labels, draft,
+                              tile_png=self._tiles.get((view.section.section_id, view.bounds)))
+
+    @contextmanager
+    def rendering(self, source: g.SourceRaster, tiles: dict[tuple[str, Bounds], bytes]):
+        """Borrow verified pixels only for this HTTP transition."""
+        previous = self._source, self._tiles
+        self._source, self._tiles = source, tiles
+        try:
+            yield
+        finally:
+            self._source, self._tiles = previous
+            if self._initial:
+                self._initial = tuple(replace(view, images=None) for view in self._initial)
+
+    def local_evidence(self, strokes: Sequence[ReviewStroke], incomplete: set[str]) -> None:
+        """Replace the coarse audit vectors without changing any issued section IDs."""
+        self._strokes = tuple(s for s in strokes if s.id not in self._witnesses)
+        self._index = StrokeIndex(self._strokes)
+        self._incomplete = incomplete.copy()
 
     def initial_views(self) -> tuple[Inspection, ...]:
         """Precompute the highest-ranked sections. Clean proposals cost no views."""
         if self._initial is None:
-            self._initial = tuple(self._inspect(s, 24, "source") for s in self.issues[:3])
+            self._initial = tuple(self._inspect(s, INITIAL_CONTEXT_PX, "source") for s in self.issues[:3])
         return self._initial
 
-    def _inspect(self, section, context_px, detail):
+    def inspection_bounds(self, section: Section, context_px: int) -> Bounds:
         left, top, right, bottom = self._bounds
         # A zero-context request still needs enough width for the path corridor.
+        x, y, u, v = window(section.path, max(5 * self._snap, context_px))
+        return max(left, x), max(top, y), min(right, u), min(bottom, v)
+
+    def _inspect(self, section, context_px, detail):
         radius = 5 * self._snap
-        x, y, u, v = window(section.path, max(radius, context_px))
-        bounds = max(left, x), max(top, y), min(right, u), min(bottom, v)
+        bounds = self.inspection_bounds(section, context_px)
         local = self._index.query(bounds)
         graph = build_graph(local[:MAX_STROKES], section.path, radius) if local else None
-        truncated = self._truncated or len(local) > MAX_STROKES or bool(graph and graph.truncated)
+        truncated = (self._truncated or section.section_id in self._incomplete
+                     or len(local) > MAX_STROKES or bool(graph and graph.truncated))
         quality = ("truncated" if truncated else "vector" if local else
                    "raster_only" if self._source else "unavailable")
-        if detail == "high":
+        if detail == "high" and (section.section_id, bounds) not in self._tiles:
             # Only the browser bridge can turn this into a higher-resolution view.
             quality = "high_detail_unavailable"
         view_id = identifier("view", section.section_id, bounds, detail, self._additional)
@@ -224,8 +255,9 @@ class OutlineReviewTools:
             if len(targets) == MAX_TARGETS:
                 return SnapResult(view.section.section_id, tuple(targets), True)
             pid = identifier("point", self._key, tuple(round(float(v), 8) for v in t.point))
-            targets.append(Target(t.point, t.kind, t.stroke_ids, t.clipped, t.gap_px, pid))
-            view.evidence.update((pid, *t.stroke_ids))
+            ids = t.stroke_ids[:MAX_TARGET_REFERENCES]
+            targets.append(Target(t.point, t.kind, ids, t.clipped, t.gap_px, pid))
+            view.evidence.update((pid, *ids))
             if not t.clipped and t.kind in ("endpoint", "finite_crossing"):
                 view.points[pid] = t.point
         return SnapResult(view.section.section_id, tuple(targets), view.truncated)
@@ -252,6 +284,7 @@ class OutlineReviewTools:
         span = section.span
         edit = Edit(span.proposal_id, span.start_edge, span.end_edge, path, inferred)
         evidence = measure_path(path, self._index)
+        evidence = replace(evidence, stroke_ids=evidence.stroke_ids[:MAX_PATH_REFERENCES])
         conflicts = set(section.reasons)
         rejection = None
         draft = self._originals[section.proposal_id].model_copy(deep=True)
@@ -303,20 +336,47 @@ class OutlineReviewTools:
         route = self._route(view, path)
         return Preview(route, self._images(view, path))
 
-    def execute(self, batch: ToolBatch) -> tuple[Inspection | Comparison | SnapResult | Preview, ...]:
-        """Resolve inspections before searches in the same model turn."""
+    def check_batch(self, batch: ToolBatch) -> list[InspectSection]:
+        """Validate run scope and dependencies before requesting any browser work."""
         self._check_scope(batch)
         inspecting = [a for a in batch.actions if isinstance(a, InspectSection)]
         if len(inspecting) + self._additional > 2 or self._actions + len(batch.actions) > 8:
             raise ValueError("review_tool_limit")
         if len({a.section_id for a in inspecting}) != len(inspecting):
             raise ValueError("duplicate_review_inspection")
-        self._actions += len(batch.actions)
-        views = {}
+        requested = {a.section_id for a in inspecting}
         for action in inspecting:
             section = self.sections.get(action.section_id)
             if not section or section.proposal_id != action.proposal_id:
                 raise ValueError("unknown_review_section")
+        for action in batch.actions:
+            if isinstance(action, (ComparePaths, FindSnapTargets)):
+                if action.section_id not in requested:
+                    self._view(action.section_id)
+                if isinstance(action, ComparePaths):
+                    anchors = self.sections[action.section_id].anchor_ids
+                    if (action.start_anchor_id, action.end_anchor_id) != anchors:
+                        raise ValueError("invalid_review_anchors")
+            if isinstance(action, PreviewPolyline):
+                route = action.route
+                if isinstance(route, Candidate):
+                    if not any(route.candidate_id in view.routes and sid not in requested
+                               for sid, view in self._views.items()):
+                        raise ValueError("unknown_review_candidate")
+                else:
+                    view = self._view(route.section_id)
+                    if ((route.point_ids[0], route.point_ids[-1]) != view.section.anchor_ids
+                            or any(pid not in view.points for pid in route.point_ids[1:-1])):
+                        raise ValueError("invalid_review_points")
+        return inspecting
+
+    def execute(self, batch: ToolBatch) -> tuple[Inspection | Comparison | SnapResult | Preview, ...]:
+        """Resolve inspections before searches in the same model turn."""
+        inspecting = self.check_batch(batch)
+        self._actions += len(batch.actions)
+        views = {}
+        for action in inspecting:
+            section = self.sections[action.section_id]
             self._additional += 1
             views[section.section_id] = self._inspect(section, action.context_px, action.detail)
         results = []
@@ -327,8 +387,6 @@ class OutlineReviewTools:
                 results.append(self._targets(self._view(action.section_id), action.kinds))
             elif isinstance(action, ComparePaths):
                 view = self._view(action.section_id)
-                if (action.start_anchor_id, action.end_anchor_id) != view.section.anchor_ids:
-                    raise ValueError("invalid_review_anchors")
                 results.append(self._comparison(view))
             elif isinstance(action, PreviewPolyline):
                 results.append(self._preview(action.route))
@@ -337,7 +395,11 @@ class OutlineReviewTools:
     def _resolve(self, decisions):
         """Accept evidence and paths only from the latest view of the same issue."""
         selected = []
-        locked = set()
+        # Once the issue menu has been issued, an omitted decision is a
+        # deferral. A more local edge/corner view cannot bypass that lock.
+        locked = {(section.proposal_id, i)
+                  for section in self.issues if self._initial is not None and section.section_id not in decisions
+                  for i in section.disputed_edges}
         for decision in decisions.values():
             view = self._views.get(decision.issue_id)
             if decision.issue_id not in self.sections or (view is None and (

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from functools import cache
 import json
 from pathlib import Path
 from typing import Protocol
@@ -7,10 +8,12 @@ import httpx
 from google import genai
 from google.auth.exceptions import GoogleAuthError
 from google.genai import errors, types
+from pydantic import TypeAdapter
 
 from .config import Settings
 from .errors import OutputDiagnostic, RoiError
 from .models import AcceptedRoi, SUBTYPES, Task
+from .outline_review_actions import FinishReview, ReviewTurn
 
 
 PROMPT_VERSIONS = {"roof_roi": "roof-roi-v3", "penetration": "penetration-v2",
@@ -36,7 +39,24 @@ class Provider(Protocol):
 
     async def generate(self, image: bytes, prompt: str, schema: dict) -> ProviderResult: ...
 
+    async def generate_outline_review(self, observation: dict, images: list[tuple[str, bytes]], *,
+                                      final_only: bool) -> ProviderResult: ...
+
     async def close(self) -> None: ...
+
+
+@cache
+def review_instructions(final_only: bool) -> str:
+    # Supply the same contract that the application enforces, including for
+    # models that cannot accept a provider-native response schema.
+    system = (PROMPTS / "outline-review-system-v1.txt").read_text(encoding="utf-8")
+    if final_only:
+        instructions = "This is the decision turn. Return finish_review only."
+        schema = FinishReview.model_json_schema()
+    else:
+        instructions = (PROMPTS / "outline-review-tools-v1.txt").read_text(encoding="utf-8")
+        schema = TypeAdapter(ReviewTurn).json_schema()
+    return "\n".join((system, instructions, "Response JSON Schema", json.dumps(schema, separators=(",", ":"))))
 
 
 def make_prompt(task: Task, parents: list[AcceptedRoi], maximum: int) -> str:
@@ -102,6 +122,21 @@ class GeminiProvider:
         """The first image is the coordinate frame; the second is context only."""
         return await self._generate(image, prompt, schema, context_image, system_prompt=OUTLINE_SYSTEM_PROMPT)
 
+    async def generate_outline_review(self, observation: dict, images: list[tuple[str, bytes]], *,
+                                      final_only: bool) -> ProviderResult:
+        if not self.outline_review_ready:
+            raise RoiError("provider_not_configured", 503)
+        config = types.GenerateContentConfig(
+            **self.settings.generation_settings,
+            system_instruction=review_instructions(final_only),
+            response_mime_type="application/json",
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
+        parts = [types.Part.from_text(text=json.dumps(observation, separators=(",", ":"), allow_nan=False))]
+        for label, png in images:
+            parts.extend([types.Part.from_text(text=label), types.Part.from_bytes(data=png, mime_type="image/png")])
+        return await self._stream(parts, config)
+
     async def generate_outlets_with_context(self, image: bytes, prompt: str, schema: dict,
                                             context_image: bytes) -> ProviderResult:
         return await self._generate(image, prompt, schema, context_image, system_prompt=OUTLET_SYSTEM_PROMPT)
@@ -128,6 +163,9 @@ class GeminiProvider:
                 types.Part.from_text(text="Full-page overview for context only. Return coordinates in the FIRST detailed crop image."),
                 types.Part.from_bytes(data=context_image, mime_type="image/png"),
             ])
+        return await self._stream(contents, config)
+
+    async def _stream(self, contents: list[types.Part], config: types.GenerateContentConfig) -> ProviderResult:
         try:
             stream = await self.get_client().aio.models.generate_content_stream(
                 model=self.settings.model,

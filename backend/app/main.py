@@ -19,8 +19,9 @@ from .config import Settings
 from .errors import RoiError
 from .gemini import GeminiProvider, Provider
 from .images import prepare_image
-from .models import DetectionInput, PageContext
+from .models import DetectionInput, Identifier, PageContext
 from .outline_models import OutlineInput
+from .outline_review_models import MAX_CONTINUATION_BYTES, OutlineReviewContinue, OutlineReviewStart, ReviewTile
 from .outline_service import OutlineService
 from .outlet_models import OutletInput
 from .outlet_service import OutletService
@@ -33,6 +34,7 @@ PREFIX = "/api/roi/v1"
 logger = logging.getLogger("roi_app.storage")
 STORAGE_ACTIVATION_TIMEOUT_SECONDS = 300
 STORAGE_ACTIVATION_RETRY_SECONDS = 1
+REVIEW_PATH = PREFIX + "/pages/{page_id}/outline-reviews"
 
 
 def error_response(error: RoiError) -> JSONResponse:
@@ -56,6 +58,20 @@ class BoundedRequests:
         self.settings = settings
         self.active = 0
         self.available = available
+
+    def post_limit(self, path: str) -> int:
+        if path == PREFIX + "/pages":
+            return self.settings.max_upload_bytes + 16384
+        page = PREFIX + r"/pages/[a-zA-Z0-9_-]+/"
+        if re.fullmatch(page + "detections", path):
+            return 6 * 1024 * 1024
+        if re.fullmatch(page + "(outlines|outlets)", path):
+            return 512 * 1024
+        if re.fullmatch(page + "outline-reviews", path):
+            return 1024 * 1024
+        if re.fullmatch(page + r"outline-reviews/[a-zA-Z0-9_-]+/continue", path):
+            return MAX_CONTINUATION_BYTES
+        return 65536
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -83,10 +99,7 @@ class BoundedRequests:
         try:
             bounded_receive = receive
             if scope["method"] == "POST":
-                maximum = (self.settings.max_upload_bytes + 16384 if scope["path"] == PREFIX + "/pages"
-                           else 6 * 1024 * 1024 if re.fullmatch(PREFIX + r"/pages/[a-zA-Z0-9_-]+/detections", scope["path"])
-                           else 512 * 1024 if re.fullmatch(PREFIX + r"/pages/[a-zA-Z0-9_-]+/(outlines|outlets)", scope["path"])
-                           else 65536)
+                maximum = self.post_limit(scope["path"])
                 try:
                     if int(headers.get("content-length", "0")) > maximum:
                         raise RoiError("request_too_large", 413)
@@ -122,11 +135,37 @@ class BoundedRequests:
             self.active -= 1
 
 
-def decode_json(text: str):
+def decode_json(text: str | bytes):
     try:
+        if isinstance(text, bytes):
+            text = text.decode("utf-8")
         return json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant)
     except (ValueError, RecursionError):
         raise RoiError("invalid_request") from None
+
+
+async def review_evidence(request: Request, page_id: str, review_id: str) -> tuple[OutlineReviewContinue, dict[str, bytes]]:
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "multipart/form-data":
+        raise RoiError("invalid_request")
+    # Three sets of local strokes can exceed Starlette's default 1 MiB form-field limit.
+    # BoundedRequests already limits the whole message, including headers and files.
+    async with request.form(max_files=3, max_fields=1, max_part_size=MAX_CONTINUATION_BYTES) as form:
+        metadata = form.get("metadata")
+        if not isinstance(metadata, str):
+            raise RoiError("invalid_request")
+        payload = OutlineReviewContinue.model_validate(decode_json(metadata))
+        if payload.identity.page_id != page_id or payload.identity.review_id != review_id:
+            raise RoiError("review_identity_conflict", 409)
+        ids = {tile.tile_id for tile in payload.evidence if isinstance(tile, ReviewTile)}
+        if len(form.multi_items()) != len(ids) + 1 or set(form) != {"metadata", *ids}:
+            raise RoiError("review_parts_mismatch")
+        parts = {}
+        for tile_id in ids:
+            part = form[tile_id]
+            if not isinstance(part, UploadFile) or part.content_type != "image/png":
+                raise RoiError("review_parts_mismatch")
+            parts[tile_id] = await part.read()
+        return payload, parts
 
 
 def create_app(settings: Settings | None = None, provider: Provider | None = None, clock=time.monotonic) -> FastAPI:
@@ -328,11 +367,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     @application.post(PREFIX + "/pages/{page_id}/detections")
     async def detect(page_id: str, request: Request):
         owner = owner_from_headers(request.headers)
-        try:
-            body = (await request.body()).decode("utf-8")
-        except UnicodeDecodeError:
-            raise RoiError("invalid_request") from None
-        detection = DetectionInput.model_validate(decode_json(body))
+        detection = DetectionInput.model_validate(decode_json(await request.body()))
         if page_id != detection.page_id:
             raise RoiError("page_identity_conflict", 409)
         response = await service.detect(owner, detection)
@@ -341,24 +376,37 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     @application.post(PREFIX + "/pages/{page_id}/outlines")
     async def generate_outline(page_id: str, request: Request):
         owner = owner_from_headers(request.headers)
-        try:
-            body = (await request.body()).decode("utf-8")
-        except UnicodeDecodeError:
-            raise RoiError("invalid_request") from None
-        outline = OutlineInput.model_validate(decode_json(body))
+        outline = OutlineInput.model_validate(decode_json(await request.body()))
         if page_id != outline.page_id:
             raise RoiError("page_identity_conflict", 409)
         response = await outlines.generate(owner, outline)
         return JSONResponse(response.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
 
+    @application.post(REVIEW_PATH)
+    async def start_outline_review(page_id: Identifier, request: Request):
+        owner = owner_from_headers(request.headers)
+        payload = OutlineReviewStart.model_validate(decode_json(await request.body()))
+        if payload.outline.page_id != page_id:
+            raise RoiError("page_identity_conflict", 409)
+        response = await service.reviews.start(owner, page_id, payload)
+        return JSONResponse(response.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
+
+    @application.post(REVIEW_PATH + "/{review_id}/continue")
+    async def continue_outline_review(page_id: Identifier, review_id: Identifier, request: Request):
+        owner = owner_from_headers(request.headers)
+        payload, parts = await review_evidence(request, page_id, review_id)
+        response = await service.reviews.resume(owner, page_id, payload, parts)
+        return JSONResponse(response.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
+
+    @application.delete(REVIEW_PATH + "/{review_id}", status_code=204)
+    async def cancel_outline_review(page_id: Identifier, review_id: Identifier, request: Request):
+        await service.reviews.cancel(owner_from_headers(request.headers), page_id, review_id)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
     @application.post(PREFIX + "/pages/{page_id}/outlets")
     async def generate_outlets(page_id: str, request: Request):
         owner = owner_from_headers(request.headers)
-        try:
-            body = (await request.body()).decode("utf-8")
-        except UnicodeDecodeError:
-            raise RoiError("invalid_request") from None
-        outlet = OutletInput.model_validate(decode_json(body))
+        outlet = OutletInput.model_validate(decode_json(await request.body()))
         if page_id != outlet.page_id:
             raise RoiError("page_identity_conflict", 409)
         response = await outlets.generate(owner, outlet)

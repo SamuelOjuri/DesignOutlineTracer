@@ -39,6 +39,12 @@ class Settings(BaseModel):
     # Benchmarked: 2 extra usable outlines, identical results elsewhere (docs/roi-evaluation/outline-benchmark.md).
     outline_cleanup: Literal["none", "shapely"] = "shapely"
     outline_review_enabled: bool = False
+    # outline-review-1 allows at most two attempts including transport retries.
+    outline_review_max_calls: Annotated[int, Field(ge=1, le=2)] = 2
+    outline_review_max_total_attempts: Annotated[int, Field(ge=1, le=3)] = 3
+    outline_review_timeout_seconds: Annotated[float, Field(gt=0, le=900)] = 90
+    # Paused reviews release execution slots but still hold local geometry.
+    max_pending_outline_reviews: Annotated[int, Field(ge=1, le=16)] = 4
     # Constrain the reply to JSON without sending a schema (gemini-4-argon rejects response
     # schemas). Measured on outlines: 13/13 parsed vs 9/13 free-form (docs/roi-evaluation/outline-benchmark.md).
     json_mode: bool = True

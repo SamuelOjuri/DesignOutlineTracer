@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import unittest
@@ -11,9 +12,55 @@ from backend.app.config import Settings
 from backend.app.errors import OutputDiagnostic, RoiError
 from backend.app.gemini import GeminiProvider, PROMPT_VERSIONS, make_prompt, response_schema
 from backend.app.models import AcceptedRoi
+from backend.app.outline_review_actions import FinishReview
 
 
 class GeminiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_review_only_exposes_the_allowed_json_turn_and_labelled_images(self):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            event = {"candidates": [{"content": {"parts": [{"text": "{}"}]}, "finishReason": "STOP"}]}
+            return httpx.Response(200, text="data: " + json.dumps(event) + "\n\n",
+                                  headers={"content-type": "text/event-stream"})
+
+        client = genai.Client(vertexai=False, api_key="synthetic", http_options=types.HttpOptions(
+            retry_options=types.HttpRetryOptions(attempts=1),
+            async_client_args={"transport": httpx.MockTransport(respond)},
+        ))
+        provider = GeminiProvider(Settings(allow_live=True, api_key="synthetic", outline_review_enabled=True), client)
+        self.addAsyncCleanup(provider.close)
+        observation = dict(review_id="review", draft_revision=0, boundary_notes="Private guidance")
+        images = [("Page overview", b"page"), ("View pristine", b"pristine"), ("View labelled", b"overlay")]
+        for final in (False, True):
+            result = await provider.generate_outline_review(observation, images, final_only=final)
+            self.assertEqual(result.text, "{}")
+            request = requests[-1]
+            self.assertNotIn("tools", request)
+            self.assertEqual(request["generationConfig"]["responseMimeType"], "application/json")
+            parts = request["contents"][0]["parts"]
+            self.assertEqual(json.loads(parts[0]["text"]), observation)
+            self.assertEqual([p["text"] for p in parts[1::2]], [label for label, _ in images])
+            self.assertEqual([base64.b64decode(p["inlineData"]["data"]) for p in parts[2::2]],
+                             [image for _, image in images])
+            system = request["systemInstruction"]["parts"][0]["text"]
+            self.assertNotIn("Private guidance", system)
+            self.assertIn("untrusted evidence", system)
+            self.assertIn("finish_review", system)
+            for operation in ("inspect_section", "find_snap_targets", "compare_paths", "preview_polyline"):
+                self.assertEqual(operation in system, not final)
+            if final:
+                self.assertEqual(json.loads(system.split("Response JSON Schema\n")[1]), FinishReview.model_json_schema())
+        self.assertEqual(len(requests), 2)
+
+    async def test_disabled_review_never_constructs_a_client(self):
+        for settings in (Settings(allow_live=True, api_key="synthetic"), Settings(outline_review_enabled=True)):
+            provider = GeminiProvider(settings)
+            with self.assertRaisesRegex(RoiError, "provider_not_configured"):
+                await provider.generate_outline_review({}, [], final_only=True)
+            self.assertIsNone(provider.client)
+
     def test_outline_review_requires_explicit_opt_in_and_a_ready_provider(self):
         live = {"ROI_ALLOW_LIVE": "true", "GOOGLE_API_KEY": "synthetic-key"}
         review = {"ROI_OUTLINE_REVIEW_ENABLED": "true"}

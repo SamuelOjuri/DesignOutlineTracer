@@ -67,8 +67,25 @@ def _label_vertices(draw, size, points, labels):
             break
 
 
+def render_region(source: SourceRaster, bounds: Bounds, rings: list[list[Point]]) -> bytes:
+    """Index every component and corner in the same order as the model's menu."""
+    left, top, right, bottom = bounds
+    x0, y0 = source.origin
+    box = left - x0, top - y0, right - x0, bottom - y0
+    w, h = right - left, bottom - top
+    size = _size(w, h, 1024)
+    with source.gray.resize(size, Image.Resampling.LANCZOS, box=box) as gray, gray.convert("RGB") as image:
+        draw = ImageDraw.Draw(image)
+        for i, ring in enumerate(rings):
+            points = [(round((x - left) * size[0] / w), round((y - top) * size[1] / h)) for x, y in ring]
+            draw.line([*points, points[0]], fill="white", width=4)
+            draw.line([*points, points[0]], fill=ORIGINAL, width=2)
+            _label_vertices(draw, size, points, [f"P{i}.C{j}" for j in range(len(points))])
+        return _png(image)
+
+
 def render_section(source: SourceRaster, bounds: Bounds, path: tuple[Point, ...], labels: tuple[str, ...],
-                   draft: tuple[Point, ...] | None = None) -> SectionImages:
+                   draft: tuple[Point, ...] | None = None, *, tile_png: bytes | None = None) -> SectionImages:
     """Mark original vertices with blue circles and proposed vertices with orange squares.
 
     The caller supplies a padded window in source-page coordinates. A draft
@@ -84,7 +101,21 @@ def render_section(source: SourceRaster, bounds: Bounds, path: tuple[Point, ...]
 
     box = left - x0, top - y0, right - x0, bottom - y0
     w, h = right - left, bottom - top
-    size = _size(w, h, MAX_TILE_SIDE, zoom=3 if draft else 1)
+    # A verified PDF.js tile covers exactly these bounds. Label a separate
+    # copy at its native resolution, never resample it through the page PNG.
+    if tile_png is not None:
+        clean = Image.open(BytesIO(tile_png))
+        if draft and max(clean.size) < MAX_TILE_SIDE:
+            size = _size(w, h, MAX_TILE_SIDE, zoom=3)
+            if max(size) > max(clean.size):
+                with clean as native:
+                    clean = native.resize(size, Image.Resampling.NEAREST)
+                tile_png = None  # Both preview images must share the enlarged frame.
+    else:
+        size = _size(w, h, MAX_TILE_SIDE, zoom=3 if draft else 1)
+        method = Image.Resampling.LANCZOS if max(w, h) > MAX_TILE_SIDE else Image.Resampling.NEAREST
+        clean = gray.resize(size, method, box=box)
+    size = clean.size
     # Compute independent factors after canvas rounding, including fractional origins.
     sx, sy = size[0] / w, size[1] / h
     forward = (sx, 0., 0., sy, -left * sx, -top * sy)
@@ -93,8 +124,7 @@ def render_section(source: SourceRaster, bounds: Bounds, path: tuple[Point, ...]
     def pixels(points):
         return [(round((x - left) * sx), round((y - top) * sy)) for x, y in points]
 
-    method = Image.Resampling.LANCZOS if max(w, h) > MAX_TILE_SIDE else Image.Resampling.NEAREST
-    with gray.resize(size, method, box=box) as clean, clean.convert("RGB") as overlay:
+    with clean, clean.convert("RGB") as overlay:
         draw = ImageDraw.Draw(overlay)
         original = pixels(path)
         draw.line(original, fill="white", width=6)
@@ -107,4 +137,4 @@ def render_section(source: SourceRaster, bounds: Bounds, path: tuple[Point, ...]
             for x, y in proposed:
                 draw.rectangle((x - 3, y - 3, x + 3, y + 3), fill=DRAFT, outline="white")
         _label_vertices(draw, size, original, labels)
-        return SectionImages(_png(clean), _png(overlay), _locator(gray, box), forward, inverse)
+        return SectionImages(tile_png or _png(clean), _png(overlay), _locator(gray, box), forward, inverse)

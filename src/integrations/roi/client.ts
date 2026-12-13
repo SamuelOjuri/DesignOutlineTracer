@@ -5,6 +5,10 @@ import type { SourceSize } from "@/utils/roiCoordinates";
 import { validPenetrationRing } from "@/utils/penetrationGeometry";
 import type { OutlineRequest, OutlineResponse } from "@/types/outline";
 import { outlineRequestSchema, outlineResponseSchema } from "./outlineContracts";
+import type { OutlineReviewContinue, OutlineReviewResponse, OutlineReviewStart } from "@/types/outlineReview";
+import {
+  MAX_REVIEW_BYTES, outlineReviewContinueSchema, outlineReviewStartSchema, parseOutlineReviewResponse,
+} from "./outlineReviewContracts";
 import type { OutletRequest, OutletResponse } from "@/types/outlet";
 import { outletRequestSchema, validateOutletResponse } from "./outlets";
 import { SERVICE_RESTART_CODES, SERVICE_RESTART_RETRY_WINDOW_MS } from "./serviceRestart";
@@ -107,6 +111,7 @@ async function readJson(response: Response): Promise<unknown> {
 
 export function createRoiClient(options: ClientOptions = {}) {
   const enabled = options.enabled ?? import.meta.env.VITE_ROI_ENABLED === "true";
+  const outlineReviewEnabled = enabled && import.meta.env.VITE_OUTLINE_REVIEW_ENABLED === "true";
   const baseUrl = options.baseUrl ?? import.meta.env.VITE_ROI_API_BASE_URL;
   const fetcher = options.fetch ?? globalThis.fetch;
   let sessionToken: string | undefined;
@@ -217,9 +222,26 @@ export function createRoiClient(options: ClientOptions = {}) {
     }
   }
 
+  function ensureReviewEnabled() {
+    if (!outlineReviewEnabled) throw new RoiApiError("feature_disabled");
+  }
+
+  async function sendReview(request: OutlineReviewStart | OutlineReviewContinue, path: string,
+    body: string | FormData, signal?: AbortSignal): Promise<OutlineReviewResponse> {
+    const payload = await send(path, "POST", body, signal, detectionTimeoutMs());
+    try {
+      const reply = await parseOutlineReviewResponse(request, payload);
+      signal?.throwIfAborted();
+      return reply;
+    } catch (error) {
+      if (error instanceof z.ZodError) throw new RoiApiError("invalid_response");
+      throw error;
+    }
+  }
+
   return {
     enabled,
-    outlineReviewEnabled: enabled && import.meta.env.VITE_OUTLINE_REVIEW_ENABLED === "true",
+    outlineReviewEnabled,
     /** True while any request is waiting for the API to finish restarting. */
     serviceRestarting: () => restartWaits > 0,
     subscribeServiceRestart(listener: () => void) {
@@ -341,6 +363,41 @@ export function createRoiClient(options: ClientOptions = {}) {
         throw new RoiApiError("response_identity_mismatch");
       }
       return result as OutlineResponse;
+    },
+    async startOutlineReview(request: OutlineReviewStart, signal?: AbortSignal) {
+      ensureReviewEnabled();
+      const input = validate(outlineReviewStartSchema, request);
+      const body = JSON.stringify(input);
+      if (new TextEncoder().encode(body).byteLength > 1024 * 1024) throw new RoiApiError("request_too_large");
+      return sendReview(input, `/pages/${input.outline.page_id}/outline-reviews`, body, signal);
+    },
+    async continueOutlineReview(batch: { metadata: OutlineReviewContinue; pngs: ReadonlyMap<string, Blob> }, signal?: AbortSignal) {
+      ensureReviewEnabled();
+      const input = validate(outlineReviewContinueSchema, batch.metadata);
+      const { page_id, review_id } = input.identity;
+      const metadata = JSON.stringify(input);
+      const body = new FormData();
+      body.set("metadata", metadata);
+      let bytes = new TextEncoder().encode(metadata).byteLength;
+      let files = 0;
+      for (const tile of input.evidence) {
+        if (tile.status !== "available") continue;
+        const png = batch.pngs.get(tile.tile_id);
+        if (tile.tile_id === "metadata" || !(png instanceof Blob) || png.type !== "image/png" || png.size !== tile.png_bytes) {
+          throw new RoiApiError("review_parts_mismatch");
+        }
+        body.set(tile.tile_id, png, `${tile.tile_id}.png`);
+        bytes += png.size;
+        files++;
+      }
+      if (batch.pngs.size !== files) throw new RoiApiError("review_parts_mismatch");
+      if (bytes > MAX_REVIEW_BYTES) throw new RoiApiError("request_too_large");
+      return sendReview(input, `/pages/${page_id}/outline-reviews/${review_id}/continue`, body, signal);
+    },
+    async cancelOutlineReview(pageId: string, reviewId: string, signal?: AbortSignal) {
+      ensureReviewEnabled();
+      const path = `/pages/${validate(identifier, pageId)}/outline-reviews/${validate(identifier, reviewId)}`;
+      await send(path, "DELETE", undefined, signal);
     },
     async deletePage(pageId: string, signal?: AbortSignal) {
       ensureEnabled();

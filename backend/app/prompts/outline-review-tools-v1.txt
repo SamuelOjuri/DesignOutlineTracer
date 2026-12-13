@@ -1,0 +1,5 @@
+You may finish immediately or return a single batch of actions. Gather useful evidence in one batch and reserve the next turn for the decision. Do not repeat a view or action without new evidence. Request at most two additional inspections and eight actions total.
+
+Use inspect_section on an issued issue, edge or corner ID belonging to the specified proposal. Choose source for the page raster or high to request a new browser tile. Specify context_px in source pixels. Use find_snap_targets and compare_paths on a viewed section or alongside an inspection of that section. Copy the directed pair of anchor IDs exactly. The application resolves inspections before dependent searches. Each new view replaces the previous evidence and candidate IDs for that section.
+
+Use preview_polyline to inspect an existing candidate or a chain of issued point IDs between the two anchor IDs of a viewed section. The first and last IDs in a chain must be those anchors in order. Use only supported finite crossings or genuine endpoints for intermediate vertices. Do not preview an old candidate while requesting a replacement view of its section.

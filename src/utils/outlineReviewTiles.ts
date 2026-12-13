@@ -92,7 +92,9 @@ async function renderBatch(page: PDFPageProxy, viewport: Viewport, requests: Rev
         operators ??= page.getOperatorList();
         const list = await operators;
         signal.throwIfAborted();
-        vectors = extractPdfReviewStrokes(list, viewport.transform, viewport.width, viewport.height, request);
+        // The upload canvas truncates fractional viewport dimensions. Use
+        // the same page clip so a long stroke cannot end beyond the stored PNG.
+        vectors = extractPdfReviewStrokes(list, viewport.transform, Math.floor(viewport.width), Math.floor(viewport.height), request);
       } catch {
         signal.throwIfAborted();
         vectors = { vector_status: "unavailable", strokes: [] };

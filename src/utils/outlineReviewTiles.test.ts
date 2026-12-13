@@ -1,4 +1,5 @@
 import { webcrypto } from "node:crypto";
+import { OPS } from "pdfjs-dist";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   outlineReviewResponseSchema, outlineReviewStartSchema, parseOutlineReviewResponse,
@@ -11,7 +12,8 @@ import { PDF_RENDER_VERSION, readPdfFile } from "./pdfSource";
 import { readBlobBytes, sha256 } from "./roiSource";
 
 const pdf = vi.hoisted(() => ({ getDocument: vi.fn() }));
-vi.mock("pdfjs-dist", () => ({ ...pdf, version: "test", GlobalWorkerOptions: {} }));
+vi.mock("pdfjs-dist", () => ({ ...pdf, version: "test", GlobalWorkerOptions: {},
+  OPS: { constructPath: 1, moveTo: 2, lineTo: 3, stroke: 4 } }));
 
 beforeEach(() => {
   vi.stubGlobal("crypto", webcrypto);
@@ -45,6 +47,16 @@ async function setup() {
 }
 
 describe("review tile bridge", () => {
+  it("clips long strokes to the uploaded canvas when the PDF viewport has fractional dimensions", async () => {
+    const { prepare, getViewport, getOperatorList } = await setup();
+    getViewport.mockReturnValueOnce({ ...getViewport(), width: 1000.75 });
+    getOperatorList.mockResolvedValueOnce({ fnArray: [OPS.constructPath, OPS.stroke],
+      argsArray: [[[OPS.moveTo, OPS.lineTo], [150, 400, 520, 400]], []] });
+    const { metadata } = await prepare();
+    expect(metadata.evidence[0]).toMatchObject({ vector_status: "complete",
+      strokes: [{ start: { x: 300, y: 200 }, end: { x: 1000, y: 200 }, end_clipped: true }] });
+  });
+
   it("returns validated continuation metadata and separate hashed PNGs, including raster-only evidence", async () => {
     const { prepare, request, destroy, getOperatorList } = await setup();
     request.tiles.push({ ...request.tiles[0], tile_id: "second", max_strokes: 0 });

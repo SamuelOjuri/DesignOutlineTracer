@@ -14,6 +14,7 @@ from .gemini import PROMPT_VERSIONS, SYSTEM_PROMPT, Provider, make_prompt, respo
 from .images import PREPARATION_VERSION, PreparedImage
 from .models import Annotation, DetectionInput, DetectionResponse, DetectionRun, PageContext
 from .outline_models import CachedOutline, OutlineResponse
+from .outline_review_models import OutlineReviewNeedsEvidence, OutlineReviewResponse, OutlineReviewResult
 from .outlet_models import CachedOutlets, OutletResponse
 from .parsing import parse_proposals
 from .storage import StateStore
@@ -21,6 +22,15 @@ from .supabase_storage import SupabaseStateStore
 
 
 logger = logging.getLogger("roi_app.detections")
+OperationResponse = DetectionResponse | OutlineResponse | OutletResponse | OutlineReviewResponse
+RESPONSE_TYPES = {
+    "detection": DetectionResponse,
+    "outline": OutlineResponse,
+    "outlet": OutletResponse,
+    "outline_review": OutlineReviewResult,
+    "outline_review_step": OutlineReviewNeedsEvidence,
+}
+RESPONSE_KINDS = {model: name for name, model in RESPONSE_TYPES.items()}
 
 
 def digest(value: object) -> str:
@@ -53,10 +63,13 @@ class Operation:
     fingerprint: str
     key: str
     upload_id: str
-    task: asyncio.Task[DetectionResponse | OutlineResponse | OutletResponse] | None
-    response: DetectionResponse | OutlineResponse | OutletResponse | None = None
+    task: asyncio.Task[OperationResponse] | None
+    response: OperationResponse | None = None
     error: tuple[str, int, bool] | None = None
     interrupted: bool = False
+    # Only the current step needs a recovery result. Never persist its working
+    # graph, input notes, images or model transcript.
+    review_fallback: OutlineReviewResult | None = None
 
 
 @dataclass
@@ -77,6 +90,8 @@ class RoiService:
         self.sessions: dict[str, Session] = {}
         self.active_calls = 0
         self.provider_slots = asyncio.Semaphore(settings.max_provider_calls)
+        from .outline_review_operations import OutlineReviewOperations
+        self.reviews = OutlineReviewOperations(self)
         self.total_calls = 0
         self.call_times: list[float] = []
         self.tasks: set[asyncio.Task] = set()
@@ -130,14 +145,16 @@ class RoiService:
             operations = {}
             for request_id, operation in session.operations.items():
                 response = operation.response
-                kind = ("detection" if isinstance(response, DetectionResponse) else "outline"
-                        if isinstance(response, OutlineResponse) else "outlet") if response is not None else None
+                kind = RESPONSE_KINDS[type(response)] if response is not None else None
                 operations[request_id] = {
                     "fingerprint": operation.fingerprint, "key": operation.key, "upload_id": operation.upload_id,
                     "response_kind": kind, "response": response.model_dump(mode="json") if response is not None else None,
                     "error": operation.error, "interrupted": operation.interrupted or operation.task is not None
                     and response is None and operation.error is None,
                 }
+                if operation.review_fallback is not None:
+                    operations[request_id]["review_fallback"] = operation.review_fallback.model_dump(mode="json")
+                    operations[request_id]["interrupted"] = True
             sessions[owner] = {"expires": session.expires + offset, "calls": session.calls,
                                "pages": pages, "operations": operations}
         return {"version": 1, "total_calls": self.total_calls,
@@ -209,7 +226,6 @@ class RoiService:
         pruned = False
         self.call_times = [stamp + offset for stamp in payload["call_times"]]
         self.total_calls = len(self.call_times)
-        response_types = {"detection": DetectionResponse, "outline": OutlineResponse, "outlet": OutletResponse}
         for owner, stored_session in payload["sessions"].items():
             if stored_session["expires"] <= now:
                 pruned = True
@@ -241,12 +257,14 @@ class RoiService:
                     session.operations[request_id] = Operation(
                         stored["fingerprint"], stored["key"], stored["upload_id"], None)
                     continue
-                response = (response_types[stored["response_kind"]].model_validate(stored["response"])
+                response = (RESPONSE_TYPES[stored["response_kind"]].model_validate(stored["response"])
                             if stored["response"] is not None else None)
                 session.operations[request_id] = Operation(
                     stored["fingerprint"], stored["key"], stored["upload_id"], None,
                     response=response, error=tuple(stored["error"]) if stored["error"] else None,
                     interrupted=stored["interrupted"],
+                    review_fallback=(OutlineReviewResult.model_validate(stored["review_fallback"])
+                                     if stored.get("review_fallback") else None),
                 )
         return pruned
 
@@ -290,6 +308,8 @@ class RoiService:
     async def replay_operation(self, operation: Operation, session: Session, page: PageRecord):
         if operation.task is not None:
             return await self.wait_for(operation.task, session, page)
+        if operation.interrupted and operation.review_fallback is not None:
+            return operation.review_fallback.model_copy(deep=True)
         if operation.response is not None:
             return operation.response.model_copy(deep=True)
         if operation.error is not None:
@@ -299,8 +319,8 @@ class RoiService:
         raise RoiError("page_not_found", 404)
 
     def start_operation(self, session: Session, page: PageRecord, request_id: str, fingerprint: str,
-                        key: str, execute, uses_slot: bool):
-        operation = Operation(fingerprint, key, page.upload_id, None, interrupted=True)
+                        key: str, execute, uses_slot: bool, *, review_fallback: OutlineReviewResult | None = None):
+        operation = Operation(fingerprint, key, page.upload_id, None, interrupted=True, review_fallback=review_fallback)
         session.operations[request_id] = operation
         try:
             self.persist()
@@ -314,10 +334,13 @@ class RoiService:
             try:
                 response = await execute()
                 operation.response = response.model_copy(deep=True)
+                if isinstance(response, OutlineReviewResult):
+                    operation.review_fallback = None
                 operation.interrupted = False
                 return response
             except RoiError as error:
                 operation.error = (error.code, error.status, error.retryable)
+                operation.review_fallback = None
                 operation.interrupted = False
                 raise
             finally:
@@ -330,6 +353,8 @@ class RoiService:
 
         def release_slot(finished):
             self.tasks.discard(finished)
+            if review_fallback is not None and operation.task is finished:
+                operation.task = None
             if uses_slot:
                 self.active_calls -= 1
             if not finished.cancelled():
@@ -340,6 +365,7 @@ class RoiService:
 
     def remove_page(self, session: Session, page_id: str) -> None:
         page = session.pages.pop(page_id)
+        self.reviews.remove_upload(page.upload_id)
         page.cache.clear()
         page.outline_cache.clear()
         page.outlet_cache.clear()
@@ -349,6 +375,7 @@ class RoiService:
                     operation.task.cancel()
                 operation.task = None
                 operation.response = None
+                operation.review_fallback = None
                 operation.error = None
                 operation.interrupted = False
 
@@ -361,6 +388,7 @@ class RoiService:
                     self.remove_page(session, page_id)
                     changed = True
                 else:
+                    changed |= self.reviews.expire(session, page, now)
                     count = len(page.cache) + len(page.outline_cache) + len(page.outlet_cache)
                     page.cache = {key: cached for key, cached in page.cache.items() if cached.expires > now}
                     page.outline_cache = {key: cached for key, cached in page.outline_cache.items() if cached.expires > now}
@@ -495,7 +523,7 @@ class RoiService:
                                     cached is None)
         return await self.wait_for(task, session, page)
 
-    async def wait_for(self, task: asyncio.Task, session: Session, page: PageRecord) -> DetectionResponse | OutlineResponse | OutletResponse:
+    async def wait_for(self, task: asyncio.Task, session: Session, page: PageRecord) -> OperationResponse:
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -605,6 +633,7 @@ class RoiService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self.reviews.clear()
         try:
             self.persist()
             await self.flush()
