@@ -1,9 +1,96 @@
 import { createHash } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
-import { createPenetrationPlanPdf, createRedrawPlanPdf } from "../fixtures/roofPlan";
+import { createPenetrationPlanPdf, createRedrawPlanPdf, createReviewTilePdf } from "../fixtures/roofPlan";
 import type { OutlineRequest, OutlineResponse } from "../../src/types/outline";
+import type { AvailableReviewTile } from "../../src/types/outlineReview";
 import type { PageContext } from "../../src/types/roi";
+
+test("review detail maps real ink on a cropped, rotated second page and preserves source and stroke identity", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/new-build");
+  const input = page.locator('input[type="file"]');
+  await input.setInputFiles(await createReviewTilePdf());
+  await expect(page.getByText("1 / 2", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "\u2192", exact: true }).click();
+  await expect(page.getByText("2 / 2", { exact: true })).toBeVisible({ timeout: 30_000 });
+  const retained = await input.evaluateHandle((node: HTMLInputElement) => node.files![0]);
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(input).toHaveCount(0);
+
+  const result = await page.evaluate(async file => {
+    const sourcePath = "/src/utils/pdfSource.ts", tilesPath = "/src/utils/outlineReviewTiles.ts";
+    const { getDocument, readPdfFile, startPdfSourceRender } = await import(sourcePath);
+    const { renderOutlineReviewTiles } = await import(tilesPath);
+    const { data, documentId } = await readPdfFile(file);
+    const loading = getDocument({ data });
+    const pdf = await loading.promise;
+    const original = startPdfSourceRender(await pdf.getPage(2), documentId, file.name, 1);
+    await original.task.promise;
+    const source = await original.capture();
+    await loading.destroy();
+    original.canvas.getContext("2d").fillRect(0, 0, source.source_width, source.source_height);
+    const hash = async (blob: Blob) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())),
+      n => n.toString(16).padStart(2, "0")).join("");
+    const first = { tile_id: "first", max_side_px: 513, max_strokes: 4000, max_png_bytes: 1000000,
+      source_bounds: { left: 75.125, top: 140.25, right: 180.75, bottom: 220.625 } };
+    const overlap = { ...first, tile_id: "overlap", max_side_px: 768,
+      source_bounds: { left: 110.5, top: 170.75, right: 151.375, bottom: 279.25 } };
+    const render = (pdfFile: File) => renderOutlineReviewTiles(source, pdfFile, [0, 0, 1000, 1000],
+      [first, overlap], new AbortController().signal);
+    const batch = await render(file);
+    const repeated = await render(file);
+    const wrong = await render(new File(["different"], file.name, { type: file.type }));
+    const measured = await Promise.all(batch.evidence.map(async (tile: AvailableReviewTile) => {
+      const png: Blob = batch.pngs.get(tile.tile_id);
+      const bitmap = await createImageBitmap(png);
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      let x = 0, y = 0, count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] > data[i + 1] + 128) {
+          x += (i / 4) % canvas.width + 0.5;
+          y += Math.floor(i / 4 / canvas.width) + 0.5;
+          count++;
+        }
+      }
+      const inverse = new DOMMatrix([...tile.tile_to_source]);
+      const point = inverse.transformPoint({ x: x / count, y: y / count });
+      const forward = new DOMMatrix([...tile.source_to_tile]);
+      const errors = [[129.5, 200.5], [tile.source_bounds.left, tile.source_bounds.top],
+        [tile.source_bounds.right, tile.source_bounds.bottom]].map(([x, y]) => {
+        const roundTrip = inverse.transformPoint(forward.transformPoint({ x, y }));
+        return Math.hypot(roundTrip.x - x, roundTrip.y - y);
+      });
+      return { inkError: Math.hypot(point.x - 129.5, point.y - 200.5), errors,
+        width: canvas.width, height: canvas.height, png_bytes: png.size, png_sha256: await hash(png) };
+    }));
+    return { measured, evidence: batch.evidence as AvailableReviewTile[], repeated: repeated.evidence,
+      wrong: wrong.evidence, originalHash: source.source_image_hash, afterHash: await hash(source.source_blob),
+      dimensions: [source.source_width, source.source_height] };
+  }, retained);
+  expect(result.dimensions).toEqual([320, 480]);
+  expect(result.afterHash).toBe(result.originalHash);
+  expect(result.repeated).toEqual(result.evidence);
+  expect(result.wrong).toEqual(["first", "overlap"].map(tile_id => ({ status: "unavailable", tile_id, reason: "file_unavailable" })));
+  for (const [i, measurement] of result.measured.entries()) {
+    const { inkError, errors, ...png } = measurement;
+    expect(Math.max(inkError, ...errors)).toBeLessThanOrEqual(0.5);
+    expect(result.evidence[i]).toMatchObject({ status: "available", vector_status: "complete", ...png });
+    expect(Math.max(png.width, png.height)).toBe([513, 768][i]);
+  }
+  const [first, overlap] = result.evidence;
+  expect(first.strokes).toHaveLength(3);
+  expect(overlap.strokes).toEqual(first.strokes.slice(1));
+  expect(overlap.strokes[0]).toMatchObject({ start: { x: 29, y: 200.5 }, end: { x: 279, y: 200.5 },
+    start_clipped: false, end_clipped: false });
+  expect(overlap.strokes[1]).toMatchObject({ start: { x: 129.5, y: 200.5 }, end: { x: 129.5, y: 201.5 } });
+});
 
 test("generates a reviewable stepped outline, applies without filling its notch, and undoes atomically", async ({ page }, testInfo) => {
   const requests: OutlineRequest[] = [];

@@ -1,6 +1,7 @@
 import { OPS } from "pdfjs-dist";
 import type { Point } from "@/types/roof";
 import type { VectorSegment } from "@/types/outline";
+import type { AvailableReviewTile, ReviewSourceBounds, ReviewStroke, ReviewTileRequest } from "@/types/outlineReview";
 
 type Matrix = [number, number, number, number, number, number];
 interface OperatorList { fnArray: number[]; argsArray: unknown[][] }
@@ -37,11 +38,43 @@ function clipSegment(segment: VectorSegment, polygon: Point[]): VectorSegment | 
  * This is not a semantic roof extractor and never substitutes a curve's chord.
  */
 export function extractPdfVectorSegments(list: OperatorList, viewportTransform: readonly number[], width: number, height: number): VectorSegment[] {
+  const result: VectorSegment[] = [];
+  walkStrokes(list, viewportTransform, width, height, segment => {
+    if (Math.hypot(segment.end.x - segment.start.x, segment.end.y - segment.start.y) >= 2) result.push(segment);
+    return result.length < 30000;
+  });
+  return result;
+}
+
+export type ReviewVectors = Pick<AvailableReviewTile, "strokes" | "vector_status">;
+
+export function extractPdfReviewStrokes(list: OperatorList, viewportTransform: readonly number[], width: number, height: number,
+  { source_bounds, max_strokes }: Pick<ReviewTileRequest, "source_bounds" | "max_strokes">): ReviewVectors {
+  if (!max_strokes) return { strokes: [], vector_status: "not_requested" };
+  const strokes: ReviewStroke[] = [];
+  const moved = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) > 1e-7;
+  const truncated = walkStrokes(list, viewportTransform, width, height, (segment, original, op, index) => {
+    if (!moved(segment.start, segment.end)) return true;
+    if (strokes.length >= max_strokes) return false;
+    // Source operator and subpath position, never the index within a particular window.
+    strokes.push({ ...segment, id: `pdf_${op}_${index}`,
+      start_clipped: moved(original.start, segment.start), end_clipped: moved(original.end, segment.end) });
+    return true;
+  }, source_bounds);
+  return { strokes, vector_status: truncated ? "truncated" : strokes.length ? "complete" : "raster_only" };
+}
+
+/** Returns true if the visitor or work budget stopped the scan early. */
+function walkStrokes(list: OperatorList, viewportTransform: readonly number[], width: number, height: number,
+  visit: (segment: VectorSegment, original: VectorSegment, op: number, index: number) => boolean, bounds?: ReviewSourceBounds): boolean {
+  const window = bounds && [{ x: bounds.left, y: bounds.top }, { x: bounds.right, y: bounds.top },
+    { x: bounds.right, y: bounds.bottom }, { x: bounds.left, y: bounds.bottom }];
+  // A PDF.js operator can contain many path commands. Bound both, independently of local stroke count.
+  let work = 1_000_000;
   let matrix: Matrix = [...identity], dashed = false, clipped = false;
   let clips: Point[][] = [[{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }]];
   const stack: { matrix: Matrix; dashed: boolean; clipped: boolean; clips: Point[][] }[] = [];
   let path: VectorSegment[] = [], current: Point | null = null, first: Point | null = null;
-  const result: VectorSegment[] = [];
   const viewport = [...viewportTransform] as Matrix;
   const mapped = (x: number, y: number) => transform(multiply(viewport, matrix), x, y);
   const append = (end: Point) => { if (current) path.push({ start: current, end }); current = end; };
@@ -59,28 +92,37 @@ export function extractPdfVectorSegments(list: OperatorList, viewportTransform: 
     }) && (turns.every(turn => turn > 0) || turns.every(turn => turn < 0))) clips = [...clips, corners];
     else clipped = true;
   };
-  const stroke = () => {
-    if (!dashed && !clipped) for (const original of path) {
-      if (result.length >= 30000) break;
+  const stroke = (op: number) => {
+    if (!dashed && !clipped) for (let index = 0; index < path.length; index++) {
+      const original = path[index];
+      if (bounds && (work -= clips.length) < 0) return false;
       if (![original.start, original.end].every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) continue;
+      if (bounds && (Math.max(original.start.x, original.end.x) < bounds.left || Math.min(original.start.x, original.end.x) > bounds.right
+        || Math.max(original.start.y, original.end.y) < bounds.top || Math.min(original.start.y, original.end.y) > bounds.bottom)) continue;
       let segment: VectorSegment | null = original;
       for (const clip of clips) { if (segment) segment = clipSegment(segment, clip); }
       if (segment) {
         // The page clip is always present; remove interpolation roundoff at its boundary.
         const bounded = (p: Point): Point => ({ x: Math.min(width, Math.max(0, p.x)), y: Math.min(height, Math.max(0, p.y)) });
         segment = { start: bounded(segment.start), end: bounded(segment.end) };
-        if (Math.hypot(segment.end.x - segment.start.x, segment.end.y - segment.start.y) >= 2) result.push(segment);
+        // Test intersection, but never replace real endpoints with intersections at the tile border.
+        if ((!window || clipSegment(segment, window)) && !visit(segment, original, op, index)) return false;
       }
     }
     clear();
+    return true;
   };
-  for (let i = 0; i < list.fnArray.length && i < 500000; i++) {
+  for (let i = 0; i < list.fnArray.length; i++) {
+    if (bounds ? --work < 0 || stack.length > 256 || clips.length > 256 : i >= 500000) return true;
     const op = list.fnArray[i], args = list.argsArray[i] ?? [];
     if (op === OPS.save) save();
     else if (op === OPS.restore) restore();
     else if (op === OPS.transform) matrix = multiply(matrix, args as number[]);
     else if (op === OPS.setDash) dashed = Boolean((args[0] as number[])?.length);
-    else if (op === OPS.clip || op === OPS.eoClip) clipPath();
+    else if (op === OPS.clip || op === OPS.eoClip) {
+      if (bounds && (work -= path.length) < 0) return true;
+      clipPath();
+    }
     else if (op === OPS.paintFormXObjectBegin) {
       save();
       if (args[0]) matrix = multiply(matrix, args[0] as number[]);
@@ -101,6 +143,7 @@ export function extractPdfVectorSegments(list: OperatorList, viewportTransform: 
       const operations = args[0] as number[], coordinates = args[1] as number[];
       let j = 0;
       for (const command of operations) {
+        if (bounds && --work < 0) return true;
         if (command === OPS.moveTo) { current = mapped(coordinates[j++], coordinates[j++]); first = current; }
         else if (command === OPS.lineTo) append(mapped(coordinates[j++], coordinates[j++]));
         else if (command === OPS.rectangle) {
@@ -110,13 +153,17 @@ export function extractPdfVectorSegments(list: OperatorList, viewportTransform: 
         } else if (command === OPS.closePath) close();
         else if (command === OPS.curveTo) { current = mapped(coordinates[j + 4], coordinates[j + 5]); j += 6; }
         else if (command === OPS.curveTo2 || command === OPS.curveTo3) { current = mapped(coordinates[j + 2], coordinates[j + 3]); j += 4; }
-        else { clear(); break; }
-        if (path.length > 30000) { clear(); break; }
+        else { if (bounds) return true; clear(); break; }
+        if (bounds && path.length > 200000) return true;
+        if (!bounds && path.length > 30000) { clear(); break; }
       }
     } else if (op === OPS.closePath) close();
-    else if (op === OPS.stroke || op === OPS.fillStroke || op === OPS.eoFillStroke) stroke();
-    else if (op === OPS.closeStroke || op === OPS.closeFillStroke || op === OPS.closeEOFillStroke) { close(); stroke(); }
-    else if (op === OPS.fill || op === OPS.eoFill || op === OPS.endPath) clear();
+    else if (op === OPS.stroke || op === OPS.fillStroke || op === OPS.eoFillStroke) {
+      if (!stroke(i)) return true;
+    } else if (op === OPS.closeStroke || op === OPS.closeFillStroke || op === OPS.closeEOFillStroke) {
+      close();
+      if (!stroke(i)) return true;
+    } else if (op === OPS.fill || op === OPS.eoFill || op === OPS.endPath) clear();
   }
-  return result;
+  return false;
 }

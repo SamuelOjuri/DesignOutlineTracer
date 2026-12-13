@@ -51,6 +51,35 @@ the git-ignored `docs/roi-evaluation/private/outline/`. Each capture stores the
 raw reply text and is parsed again at scoring time, so parser changes are
 measured on existing replies.
 
+### Offline PDF.js review tiles
+
+`outline-tiles` uses the [browser adapter](../../scripts/render-outline-review-tiles.mjs)
+and the same [source](../../src/utils/pdfSource.ts) and [detail renderer](../../src/utils/outlineReviewTiles.ts)
+as New Build. It requires the frontend dependencies and Playwright Chromium.
+It does not need a running app, API key or live calls. Only the selected PDF,
+page, region and requested windows go to the local renderer, not the reference outlines.
+
+```powershell
+$tiles = ".\docs\roi-evaluation\private\outline\tiles.json"
+New-Item -ItemType Directory -Force (Split-Path $tiles) | Out-Null
+'[{"tile_id":"wall","source_bounds":{"left":555.25,"top":905.75,"right":660.125,"bottom":1090.25},"max_side_px":768,"max_png_bytes":2000000,"max_strokes":4000}]' | Set-Content -Encoding ascii $tiles
+& .\backend\roi_reference\.venv\Scripts\python.exe -m backend.roi_reference outline-tiles --case tp17202-south --tiles $tiles
+```
+
+Supply one to three windows inside the case ROI in **source pixels**. The
+longest side is capped at 1,536 pixels. `max_strokes: 0` skips vector extraction.
+Otherwise the local extractor keeps up to 4,000 intersecting straight strokes,
+including short connectors. It retains endpoints outside the window; only PDF
+clipping sets clip flags. Work or count limits produce `truncated`, not a
+claim of complete coverage. Curves, fills and dashes remain raster evidence.
+
+Each run writes a new private `review-tiles/<case>/pdfjs-*` directory with
+`source.png`, `evidence.json` (version, page context, requests and evidence),
+and `tile-1.png`, `tile-2.png`, etc. numbered by request position. Unavailable
+tiles have metadata only. The command validates the recorded hashes and exits
+with status 2 for a partial capture. Historical PDFium page and vector caches
+are not modified.
+
 ## References
 
 [outline-manifest.json](outline-manifest.json) holds four cases from three

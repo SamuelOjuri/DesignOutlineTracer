@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { degrees, PDFDocument, StandardFonts, rgb } from "pdf-lib";
 
 export async function createRoofPlanPdf() {
   const document = await PDFDocument.create();
@@ -14,7 +14,22 @@ export async function createRoofPlanPdf() {
       borderWidth: 2, borderColor: rgb(0, 0, 0), color: rgb(1, 1, 1),
     });
   }
+
   return { name: "synthetic-two-page-roof.pdf", mimeType: "application/pdf", buffer: Buffer.from(await document.save()) };
+}
+
+export async function createReviewTilePdf() {
+  const document = await PDFDocument.create();
+  document.addPage([300, 200]);
+  const page = document.addPage([300, 200]);
+  page.setCropBox(20.25, 10.5, 240.25, 160.375);
+  page.setRotation(degrees(90));
+  page.drawLine({ start: { x: 100, y: 55 }, end: { x: 100, y: 56 }, thickness: 0.3 });
+  page.drawLine({ start: { x: 120.5, y: 25 }, end: { x: 120.5, y: 150 }, thickness: 0.25 });
+  page.drawLine({ start: { x: 120.5, y: 75.25 }, end: { x: 121, y: 75.25 }, thickness: 0.25 });
+  // Independently measurable centre in the cropped, rotated scale-2 frame: (129.5, 200.5).
+  page.drawRectangle({ x: 119.5, y: 74.25, width: 2, height: 2, color: rgb(1, 0, 0) });
+  return { name: "rotated-crop.pdf", mimeType: "application/pdf", buffer: Buffer.from(await document.save()) };
 }
 
 export async function createPenetrationPlanPdf() {

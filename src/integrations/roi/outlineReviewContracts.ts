@@ -1,12 +1,13 @@
 import { z } from "zod";
 import type {
-  OutlineReviewContinue, OutlineReviewIdentity, OutlineReviewResponse, OutlineReviewStart,
+  OutlineReviewContinue, OutlineReviewIdentity, OutlineReviewResponse, OutlineReviewStart, ReviewTileRequest,
 } from "@/types/outlineReview";
 import { sha256 } from "@/utils/roiSource";
 import { hash, identifier } from "./contracts";
 import { boundaryPolicySchema, outlineRequestSchema, outlineResponseSchema } from "./outlineContracts";
 
-const MAX_PNG_BYTES = 12 * 1024 * 1024;
+export const MAX_REVIEW_BYTES = 12 * 1024 * 1024;
+export const MAX_REVIEW_PIXELS = 8_000_000;
 const count = z.number().int().nonnegative();
 const finite = z.number().finite();
 const pixel = finite.min(0).max(10_000_000);
@@ -39,16 +40,17 @@ const step = transition.extend({ step: count.min(1).max(5), continuation_id: ide
 const bounds = z.object({ left: pixel, top: pixel, right: pixel, bottom: pixel }).strict()
   .refine(b => b.left < b.right && b.top < b.bottom, "Invalid source bounds");
 const tileSide = count.min(1).max(1536);
-const pngBytes = count.min(1).max(MAX_PNG_BYTES);
+const pngBytes = count.min(1).max(MAX_REVIEW_BYTES);
 const tileRequest = z.object({
   tile_id: identifier, source_bounds: bounds, max_side_px: tileSide, max_png_bytes: pngBytes, max_strokes: count.max(4000),
 }).strict();
+const tileRequests = z.array(tileRequest).min(1).max(3)
+  .refine(tiles => unique(tiles.map(t => t.tile_id)), "Duplicate tile ID");
 const needsEvidence = step.extend({
   status: z.literal("needs_evidence"), expires_at_ms: count.positive().safe(),
-  tiles: z.array(tileRequest).min(1).max(3),
+  tiles: tileRequests,
 }).refine(value => (value.step === 1) === (value.request_id === value.identity.review_id), "Invalid review step")
-  .refine(value => (value.step === 1 || value.tiles.length <= 2) && unique(value.tiles.map(t => t.tile_id)),
-    "Invalid tile request batch");
+  .refine(value => value.step === 1 || value.tiles.length <= 2, "Invalid tile request batch");
 
 const stroke = segment.extend({ id: identifier, start_clipped: z.boolean(), end_clipped: z.boolean() }).refine(nonzero);
 // The source frame already includes PDF rotation. Rendering a tile only scales and translates it.
@@ -88,7 +90,7 @@ const continuation = step.extend({
       pixels += tile.width * tile.height;
       bytes += tile.png_bytes;
     }
-    return pixels <= 8_000_000 && bytes <= MAX_PNG_BYTES;
+    return pixels <= MAX_REVIEW_PIXELS && bytes <= MAX_REVIEW_BYTES;
   }, "Evidence exceeds continuation limits");
 
 const edgeIndex = count.max(127);
@@ -133,12 +135,12 @@ function contract<S extends z.ZodTypeAny>(schema: S): z.ZodType<RequiredFields<z
   return schema;
 }
 export const outlineReviewStartSchema: z.ZodType<OutlineReviewStart, z.ZodTypeDef, unknown> = contract(start);
+export const reviewTileRequestsSchema: z.ZodType<ReviewTileRequest[], z.ZodTypeDef, unknown> = contract(tileRequests);
 export const outlineReviewContinueSchema: z.ZodType<OutlineReviewContinue, z.ZodTypeDef, unknown> = contract(continuation);
 export const outlineReviewResponseSchema: z.ZodType<OutlineReviewResponse, z.ZodTypeDef, unknown> = contract(response);
 
-/** Match a response to the exact start or continuation that produced it. */
-export async function parseOutlineReviewResponse(request: OutlineReviewStart | OutlineReviewContinue, payload: unknown) {
-  const expected: OutlineReviewIdentity = "identity" in request ? request.identity : {
+export async function outlineReviewIdentity(request: OutlineReviewStart): Promise<OutlineReviewIdentity> {
+  return {
     review_id: request.request_id, base_request_id: request.outline.request_id,
     page_id: request.outline.page_id, upload_id: request.upload_id,
     source_image_hash: request.outline.source_image_hash, roi_id: request.outline.roi.id,
@@ -146,6 +148,11 @@ export async function parseOutlineReviewResponse(request: OutlineReviewStart | O
     geometry_revision: request.outline.geometry_revision, boundary_policy: request.outline.boundary_policy,
     boundary_notes_hash: await sha256(new TextEncoder().encode(request.outline.boundary_notes).buffer),
   };
+}
+
+/** Match a response to the exact start or continuation that produced it. */
+export async function parseOutlineReviewResponse(request: OutlineReviewStart | OutlineReviewContinue, payload: unknown) {
+  const expected = "identity" in request ? request.identity : await outlineReviewIdentity(request);
   return outlineReviewResponseSchema.refine(reply =>
     reply.request_id === request.request_id
     && Object.entries(expected).every(([key, value]) => reply.identity[key] === value)

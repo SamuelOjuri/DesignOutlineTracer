@@ -1,12 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { roiClient, RoiApiError } from "@/integrations/roi/client";
 import type { OutlineBoundaryPolicy, OutlineRequest, OutlineResponse, VectorSegment } from "@/types/outline";
+import type { OutlineReviewNeedsEvidence, OutlineReviewStart } from "@/types/outlineReview";
 import type { PageSession } from "@/types/roi";
+import { prepareReviewEvidence } from "@/utils/outlineReviewTiles";
 import { outlineResponseError, prepareOutlineApplication } from "@/utils/outlineSession";
 import type { useRoiSession } from "./useRoiSession";
 import { useServiceRestarting } from "./useServiceRestarting";
 
-interface OutlineOptions { roiId: string | null; boundaryPolicy: OutlineBoundaryPolicy; boundaryNotes?: string; enabled?: boolean }
+interface OutlineOptions {
+  roiId: string | null;
+  boundaryPolicy: OutlineBoundaryPolicy;
+  boundaryNotes?: string;
+  enabled?: boolean;
+  reviewFile?: File;
+}
+interface ReviewBridge {
+  start: OutlineReviewStart;
+  prepareEvidence: (pending: OutlineReviewNeedsEvidence) => ReturnType<typeof prepareReviewEvidence>;
+}
 interface Feedback { status: "uploading" | "generating" | "ready" | "error" | "cancelled"; error?: string }
 function contextKey(page: PageSession | null, options: OutlineOptions): string {
   const roi = page?.annotations.find(a => a.id === options.roiId);
@@ -26,8 +38,10 @@ function vectorsForRegion(page: PageSession, box: readonly number[]): VectorSegm
 }
 
 export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, options: OutlineOptions, client = roiClient) {
-  const [state, setState] = useState<{ key: string; feedback: Feedback | null; result: OutlineResponse | null }>({ key: "", feedback: null, result: null });
+  const [state, setState] = useState<{ key: string; feedback: Feedback | null; result: OutlineResponse | null; review?: ReviewBridge }>(
+    { key: "", feedback: null, result: null });
   const active = useRef<{ id: string; key: string; controller: AbortController } | null>(null);
+  const reviewController = useRef<AbortController | null>(null);
   const latestOptions = useRef(options);
   latestOptions.current = options;
   const key = contextKey(session.activePage, options);
@@ -38,15 +52,22 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
     // Do not resurrect a settled result or a cancelled spinner when returning to an old context.
     setState(previous => previous.key && previous.key !== key ? { key, feedback: null, result: null } : previous);
   }, [key]);
+  const stopReview = useCallback(() => {
+    reviewController.current?.abort();
+    reviewController.current = null;
+  }, []);
+  useEffect(() => stopReview, [key, stopReview]);
   useEffect(() => () => { active.current?.controller.abort(); active.current = null; }, []);
 
   const cancel = useCallback(() => {
+    if (reviewController.current) setState(previous => ({ ...previous, review: undefined }));
+    stopReview();
     const request = active.current;
     if (!request) return;
     request.controller.abort();
     active.current = null;
     setState(previous => ({ ...previous, feedback: { status: "cancelled" } }));
-  }, []);
+  }, [stopReview]);
   const dismiss = useCallback(() => { cancel(); setState({ key: "", feedback: null, result: null }); }, [cancel]);
 
   const generate = async () => {
@@ -55,6 +76,7 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
     const roi = page?.annotations.find(a => a.id === chosen.roiId && a.kind === "roof_roi"
       && a.review_status === "accepted" && a.validity === "current");
     if (!client.enabled || chosen.enabled === false || !page || !roi || active.current) return;
+    stopReview();
     const requestKey = contextKey(page, chosen);
     if ((chosen.boundaryNotes ?? "").length > 1000) {
       setState({ key: requestKey, result: null, feedback: { status: "error", error: "Boundary notes must be at most 1,000 characters." } });
@@ -72,7 +94,7 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
     const update = (feedback: Feedback, result: OutlineResponse | null = null) => setState({ key: requestKey, feedback, result });
     update({ status: "uploading" });
     try {
-      await client.uploadPage(page.source, controller.signal);
+      const receipt = await client.uploadPage(page.source, controller.signal);
       if (!isCurrent()) return;
       update({ status: "generating" });
       const result = await client.generateOutline(request, controller.signal);
@@ -80,7 +102,24 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
       const current = session.getActivePage();
       const error = current ? outlineResponseError(current, result) : "The selected page changed.";
       if (error) throw new Error(error);
-      update({ status: "ready" }, result);
+      if (client.outlineReviewEnabled && result.proposals.length && (result.status === "complete" || result.status === "needs_review")) {
+        const start: OutlineReviewStart = { schema_version: "outline-review-1", request_id: crypto.randomUUID(),
+          upload_id: receipt.upload_id, outline: request };
+        reviewController.current = controller;
+        const prepareEvidence = async (pending: OutlineReviewNeedsEvidence) => {
+          const checkContext = () => {
+            controller.signal.throwIfAborted();
+            if (contextKey(session.getActivePage(), latestOptions.current) !== requestKey) {
+              throw new DOMException("Outline review context changed", "AbortError");
+            }
+          };
+          checkContext();
+          const batch = await prepareReviewEvidence(page.source, chosen.reviewFile, start, pending, controller.signal);
+          checkContext();
+          return batch;
+        };
+        setState({ key: requestKey, feedback: { status: "ready" }, result, review: { start, prepareEvidence } });
+      } else update({ status: "ready" }, result);
     } catch (error) {
       if (!isCurrent()) return;
       update({ status: "error", error: error instanceof RoiApiError ? error.code
@@ -109,5 +148,6 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
     dismiss();
   };
   const busy = feedback?.status === "uploading" || feedback?.status === "generating";
-  return { generate, cancel, dismiss, result, feedback, busy, restarting: busy && restarting, apply, undo, canUndo };
+  const review = state.key === key ? state.review : undefined;
+  return { generate, cancel, dismiss, result, review, feedback, busy, restarting: busy && restarting, apply, undo, canUndo };
 }

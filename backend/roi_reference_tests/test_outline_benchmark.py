@@ -1,8 +1,10 @@
+from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -11,7 +13,7 @@ from pydantic import ValidationError
 
 from backend.roi_reference.contracts import ReferenceError
 from backend.roi_reference.outline_benchmark import (
-    OutlineManifest, capture, load_outline_manifest, markdown, review_sheets, roi_vectors, score,
+    OutlineManifest, capture, capture_review_tiles, load_outline_manifest, markdown, review_sheets, roi_vectors, score,
 )
 from backend.roi_reference.outline_metrics import score_outline
 from backend.roi_reference.outline_references import mask_polygon, snap_reference
@@ -230,6 +232,38 @@ class OutlineBenchmarkTests(unittest.TestCase):
             capture(None, 1, allow_live=False, max_calls=1)
         with self.assertRaises(ReferenceError):
             capture(None, 1, allow_live=True, max_calls=0)
+
+    def test_review_capture_checks_source_before_dispatch_and_rejects_changed_tile_bytes(self):
+        fixture = Path(__file__).resolve().parents[2] / "tests/fixtures/outline-review-valid.json"
+        requests = json.loads(fixture.read_text())["needs_evidence"]["tiles"]
+        with tempfile.TemporaryDirectory() as tmp, patch("shutil.which", return_value="node"), patch("subprocess.run") as run:
+            cache = Path(tmp)
+            pdf = cache / "roof.pdf"
+            pdf.write_bytes(b"wrong file")
+            case = load_outline_manifest().cases[0].model_dump(mode="json")
+            digest = sha256(b"source").hexdigest()
+            case.update(document=str(pdf), source_sha256=digest, page_index=1, roi_box=[0, 0, 1000, 1000])
+            manifest = cache / "manifest.json"
+            manifest.write_text(json.dumps({"schema_version": "outline-evaluation-v1", "policy_status": "draft",
+                                            "render": {}, "cases": [case]}))
+            with self.assertRaisesRegex(ReferenceError, "outline_source_hash_mismatch"):
+                capture_review_tiles(case["id"], requests, manifest_path=manifest, cache=cache)
+            run.assert_not_called()
+            pdf.write_bytes(b"source")
+            (cache / "source.png").write_bytes(page())
+            (cache / "tile-1.png").write_bytes(b"changed")
+            context = {"document_id": f"document_{digest}", "page_id": "page", "page_index": 1, "file_name": pdf.name,
+                       "source_width": 400, "source_height": 300, "pdf_view_box": [0, 0, 200, 150],
+                       "source_image_hash": sha256((cache / "source.png").read_bytes()).hexdigest(),
+                       "render_version": "pdfjs-test", "render_rotation": 0, "render_scale": 2}
+            evidence = json.loads(fixture.read_text())["available"]["evidence"]
+            (cache / "evidence.json").write_text(json.dumps({"context": context, "evidence": evidence}))
+            run.return_value.stdout = json.dumps({"directory": str(cache)})
+            with self.assertRaisesRegex(ReferenceError, "review_tile_hash_mismatch"):
+                capture_review_tiles(case["id"], requests, manifest_path=manifest, cache=cache)
+            sent = json.loads(run.call_args.kwargs["input"])
+            self.assertNotIn("reference", sent)
+            self.assertEqual(sent["pageIndex"], 1)
 
     def test_score_reparses_captures_and_counts_parse_failures(self):
         png = page()

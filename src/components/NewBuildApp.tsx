@@ -92,9 +92,11 @@ export const NewBuildApp = () => {
   const [outlinePolicy, setOutlinePolicy] = useState<OutlineBoundaryPolicy>("inner_parapet");
   const [outlineNotes, setOutlineNotes] = useState("");
   const [paintGeneration, setPaintGeneration] = useState(0);
+  const [roofPlanFiles, setRoofPlanFiles] = useState<Record<string, File>>({});
   const outlineDetection = useOutlineDetection(session, {
     roiId: outlineRoiId, boundaryPolicy: outlinePolicy, boundaryNotes: outlineNotes,
     enabled: roiClient.enabled && currentStep === "paint",
+    reviewFile: activePage ? roofPlanFiles[activePage.source.document_id] : undefined,
   });
   // Any geometry commit changes geometry_revision, which cancels this request or discards its proposal.
   const outlineGeneration = outlineDetection.busy ? "running" as const
@@ -135,7 +137,6 @@ export const NewBuildApp = () => {
   const [projectDetails, setProjectDetails] = useState<ProjectDetails>(emptyProjectDetails);
   // Kept apart from projectDetails: the specification is packaged as provided, never merged into the form.
   const [specDocument, setSpecDocument] = useState<File | null>(null);
-  const [roofPlanFiles, setRoofPlanFiles] = useState<Record<string, File>>({});
   const pageList = useMemo(() => Object.values(state.pages), [state.pages]);
 
   const handleDocumentLoaded = (documentId: string, file: File) =>

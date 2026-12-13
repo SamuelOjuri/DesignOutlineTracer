@@ -120,6 +120,50 @@ def page_vectors(case: OutlineCase, cache: Path = PRIVATE) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["segments"]
 
 
+def capture_review_tiles(case_id: str, tiles: list[dict], *, manifest_path: Path = MANIFEST, cache: Path = PRIVATE) -> dict:
+    """Capture a separate PDF.js evidence set without reading or changing the PDFium replay cache."""
+    from pydantic import TypeAdapter
+    from backend.app.models import PageContext
+    from backend.app.outline_review_models import ReviewEvidence, ReviewTileRequest
+
+    case = next((c for c in load_outline_manifest(manifest_path).cases if c.id == case_id), None)
+    if case is None:
+        raise ReferenceError("unknown_outline_case")
+    requests = TypeAdapter(list[ReviewTileRequest]).validate_python(tiles)
+    if not 1 <= len(requests) <= 3 or len({t.tile_id for t in requests}) != len(requests):
+        raise ReferenceError("invalid_review_tile_batch")
+    document = REPOSITORY / case.document
+    if sha256(document.read_bytes()).hexdigest() != case.source_sha256:
+        raise ReferenceError("outline_source_hash_mismatch")
+    node = shutil.which("node")
+    if node is None:
+        raise ReferenceError("node_unavailable")
+    payload = {"documentPath": str(document), "sha256": case.source_sha256, "pageIndex": case.page_index,
+               "roi": case.roi_box, "tiles": tiles, "output": str((cache / "review-tiles" / case.id).resolve())}
+    try:
+        result = subprocess.run([node, "scripts/render-outline-review-tiles.mjs"], cwd=REPOSITORY, check=True,
+                                input=json.dumps(payload), encoding="utf-8", timeout=180, capture_output=True)
+    except subprocess.SubprocessError as error:
+        raise ReferenceError("review_tile_renderer_failed") from error
+    directory = Path(json.loads(result.stdout)["directory"])
+    record = json.loads((directory / "evidence.json").read_text(encoding="utf-8"))
+    context = PageContext.model_validate(record["context"])
+    if (context.document_id != f"document_{case.source_sha256}" or context.page_index != case.page_index
+            or sha256((directory / "source.png").read_bytes()).hexdigest() != context.source_image_hash):
+        raise ReferenceError("outline_source_hash_mismatch")
+    evidence = TypeAdapter(list[ReviewEvidence]).validate_python(record["evidence"])
+    if [t.tile_id for t in evidence] != [t.tile_id for t in requests]:
+        raise ReferenceError("review_tile_mismatch")
+    for index, tile in enumerate(evidence, 1):
+        if tile.status == "available":
+            png = (directory / f"tile-{index}.png").read_bytes()
+            if len(png) != tile.png_bytes or sha256(png).hexdigest() != tile.png_sha256:
+                raise ReferenceError("review_tile_hash_mismatch")
+    complete = all(t.status == "available" and t.vector_status not in ("truncated", "unavailable") for t in evidence)
+    return {"status": "ok" if complete else "partial", "directory": str(directory),
+            "source_image_hash": context.source_image_hash, "tiles": len(evidence)}
+
+
 def roi_vectors(segments: list[dict], width: int, height: int, box: list[float]) -> list[dict]:
     """Mirror of the frontend's vectorsForRegion (src/hooks/useOutlineDetection.ts)."""
     left, top, right, bottom = box[1] * width / 1000, box[0] * height / 1000, box[3] * width / 1000, box[2] * height / 1000

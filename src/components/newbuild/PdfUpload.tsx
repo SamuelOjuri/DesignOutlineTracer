@@ -12,13 +12,10 @@ import {
 } from "@/components/ui/select";
 import { FileUp, Loader2, Ruler } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { DrawingScale } from "@/types/roof";
 import type { RenderedPdfPage } from "@/types/roi";
-import { capturePdfPage, readBlobBytes, sha256 } from "@/utils/roiSource";
+import { readPdfFile, startPdfSourceRender } from "@/utils/pdfSource";
 import { extractPdfVectorSegments } from "@/utils/pdfVectorSegments";
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const PAPER_SIZES: { label: string; widthMm: number; heightMm: number }[] = [
   { label: "A0", widthMm: 841, heightMm: 1189 },
@@ -84,14 +81,12 @@ export const PdfUpload = ({ onPdfRendered, onPageRendered, onPageSelectionStart,
     setFileName(file.name);
 
     try {
-      const arrayBuffer = await readBlobBytes(file);
-      const documentId = `document_${await sha256(arrayBuffer)}`;
+      const { data, documentId } = await readPdfFile(file);
       if (selection !== generation.current) return;
-      const task = pdfjsLib.getDocument({ data: arrayBuffer });
+      const task = pdfjsLib.getDocument({ data });
       loadingTask.current = task;
       const pdf = await task.promise;
       if (selection !== generation.current) return;
-      // Keep the File, not arrayBuffer: PDF.js may take ownership of the bytes it was given.
       callbacks.current.onDocumentLoaded?.(documentId, file);
       const document = { pdf, documentId, fileName: file.name };
       setPdfDoc(document);
@@ -109,27 +104,11 @@ export const PdfUpload = ({ onPdfRendered, onPageRendered, onPageSelectionStart,
   const renderPage = async (documentContext: NonNullable<typeof pdfDoc>, pageNum: number, selection: number) => {
     const page = await documentContext.pdf.getPage(pageNum);
     if (selection !== generation.current) return;
-    const scale = 2; // Higher resolution
-    const viewport = page.getViewport({ scale });
-
-    const canvas = document.createElement("canvas");
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext("2d")!;
-
-    const task = page.render({ canvasContext: ctx, viewport });
+    const { canvas, viewport, task, capture } = startPdfSourceRender(page, documentContext.documentId, documentContext.fileName, pageNum - 1);
     renderTask.current = task;
     await task.promise;
     if (selection !== generation.current) return;
-    const rasterSource = await capturePdfPage(canvas, {
-      document_id: documentContext.documentId,
-      file_name: documentContext.fileName,
-      page_index: pageNum - 1,
-      render_scale: viewport.scale,
-      render_rotation: viewport.rotation,
-      render_version: `pdfjs-${pdfjsLib.version}-png-v1`,
-      pdf_view_box: viewport.viewBox,
-    });
+    const rasterSource = await capture();
     if (selection !== generation.current) return;
 
     let source = rasterSource;

@@ -1,20 +1,23 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRoiClient } from "@/integrations/roi/client";
 import { syntheticAnnotation, syntheticPage } from "@/test/roi";
 import { outlineResponse } from "@/test/outline";
 import type { OutlineBoundaryPolicy, OutlineResponse } from "@/types/outline";
+import { outlineReviewResponseSchema } from "@/integrations/roi/outlineReviewContracts";
+import * as tiles from "@/utils/outlineReviewTiles";
+import valid from "../../tests/fixtures/outline-review-valid.json";
 import { useRoiSession } from "./useRoiSession";
 import { useOutlineDetection } from "./useOutlineDetection";
 
-function setup(enabled = true) {
+function setup(enabled = true, reviewFile?: File) {
   const client = createRoiClient({ enabled });
   const upload = vi.spyOn(client, "uploadPage").mockResolvedValue({ page: {
     ...syntheticPage(), render_rotation: 0, pdf_view_box: [0, 0, 400, 300] }, upload_id: "upload", expires_in_seconds: 100 });
   const detect = vi.spyOn(client, "generateOutline").mockImplementation(async request => outlineResponse(request));
   const hook = renderHook(({ boundaryPolicy, visible }: { boundaryPolicy: OutlineBoundaryPolicy; visible: boolean }) => {
     const session = useRoiSession();
-    return { session, outline: useOutlineDetection(session, { roiId: "roi-1", boundaryPolicy, enabled: visible }, client) };
+    return { session, outline: useOutlineDetection(session, { roiId: "roi-1", boundaryPolicy, enabled: visible, reviewFile }, client) };
   }, { initialProps: { boundaryPolicy: "inner_parapet", visible: true } });
   act(() => {
     hook.result.current.session.dispatch({ type: "activate", source: syntheticPage(), scale: { paperSize: "A1", scaleRatio: 50 } });
@@ -24,6 +27,28 @@ function setup(enabled = true) {
 }
 
 describe("explicit outline requests", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+  it("only opens opted-in evidence on demand and cancels stale work when switching page", async () => {
+    const file = new File(["original"], "roof.pdf");
+    vi.stubEnv("VITE_OUTLINE_REVIEW_ENABLED", "true");
+    const hook = setup(true, file);
+    const render = vi.spyOn(tiles, "prepareReviewEvidence").mockImplementation((_source, _file, _start, _pending, signal) =>
+      new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
+    await act(() => hook.result.current.outline.generate());
+    const bridge = hook.result.current.outline.review!;
+    expect(bridge.start).toMatchObject({ upload_id: "upload", outline: hook.detect.mock.calls[0][0] });
+    expect(render).not.toHaveBeenCalled();
+    const pending = outlineReviewResponseSchema.parse(valid.needs_evidence);
+    if (pending.status !== "needs_evidence") throw new Error("Expected an evidence request");
+    const work = bridge.prepareEvidence(pending);
+    expect(render).toHaveBeenCalledWith(hook.result.current.session.activePage!.source, file, bridge.start, pending, expect.any(AbortSignal));
+    act(() => hook.result.current.session.dispatch({ type: "activate", source: syntheticPage("other"), scale: { paperSize: "A1", scaleRatio: 50 } }));
+    await expect(work).rejects.toMatchObject({ name: "AbortError" });
+    expect(hook.result.current.outline.review).toBeUndefined();
+    await expect(bridge.prepareEvidence(pending)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("does no networking without the feature or a current accepted ROI", async () => {
     const disabled = setup(false);
     await act(() => disabled.result.current.outline.generate());
@@ -65,10 +90,12 @@ describe("explicit outline requests", () => {
   });
 
   it("keeps detection separate from application and applies and undoes one geometry change", async () => {
+    vi.stubEnv("VITE_OUTLINE_REVIEW_ENABLED", "false");
     const hook = setup();
     await act(() => hook.result.current.outline.generate());
     expect(hook.result.current.session.activePage!.drawing.outlines).toEqual([]);
     expect(hook.result.current.outline.result?.proposals).toHaveLength(1);
+    expect(hook.result.current.outline.review).toBeUndefined();
     act(() => expect(hook.result.current.outline.apply([])).toBeNull());
     expect(hook.result.current.session.activePage!.drawing.outlines).toHaveLength(1);
     expect(hook.result.current.outline.canUndo).toBe(true);
