@@ -14,6 +14,6 @@ export default defineConfig({
     command: `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
     url: baseURL,
     reuseExistingServer: false,
-    env: { VITE_ROI_ENABLED: "true", VITE_ROI_API_BASE_URL: "http://127.0.0.1:4199" },
+    env: { VITE_ROI_ENABLED: "true", VITE_OUTLINE_REVIEW_ENABLED: "false", VITE_ROI_API_BASE_URL: "http://127.0.0.1:4199" },
   },
 });

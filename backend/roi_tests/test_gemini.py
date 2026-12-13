@@ -1,5 +1,7 @@
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 import httpx
 from google import genai
@@ -12,6 +14,21 @@ from backend.app.models import AcceptedRoi
 
 
 class GeminiTests(unittest.IsolatedAsyncioTestCase):
+    def test_outline_review_requires_explicit_opt_in_and_a_ready_provider(self):
+        live = {"ROI_ALLOW_LIVE": "true", "GOOGLE_API_KEY": "synthetic-key"}
+        review = {"ROI_OUTLINE_REVIEW_ENABLED": "true"}
+        for env, ready, review_ready in (
+            (live, True, False),
+            ({**live, "ROI_OUTLINE_REVIEW_ENABLED": "false"}, True, False),
+            ({**review, "GOOGLE_API_KEY": "synthetic-key"}, False, False),
+            ({**review, "ROI_ALLOW_LIVE": "true"}, False, False),
+            ({**live, **review}, True, True),
+        ):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                provider = GeminiProvider(Settings.from_env())
+                self.assertEqual(provider.ready, ready)
+                self.assertEqual(provider.outline_review_ready, review_ready)
+
     def test_penetration_prompt_and_schema_preserve_scope_and_parent_identity(self):
         parents = [AcceptedRoi(id="roof-b", revision=3, box_2d=[100.5, 600, 400, 900]),
                    AcceptedRoi(id="roof-a", revision=2, box_2d=[100, 100, 500, 400])]

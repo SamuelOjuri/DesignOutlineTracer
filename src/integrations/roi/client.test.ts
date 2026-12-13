@@ -26,6 +26,17 @@ function setup(fetcher = vi.fn<typeof fetch>()) {
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe("isolated ROI client", () => {
+  it.each([
+    ["true", undefined, false],
+    ["true", "false", false],
+    ["false", "true", false],
+    ["true", "true", true],
+  ] as const)("gates outline review on ROI (%s) and explicit review opt-in (%s)", (roi, review, expected) => {
+    vi.stubEnv("VITE_ROI_ENABLED", roi);
+    vi.stubEnv("VITE_OUTLINE_REVIEW_ENABLED", review);
+    expect(createRoiClient().outlineReviewEnabled).toBe(expected);
+  });
+
   it.each(["gemini-4-neon", "gemini-4-argon", "gemini-3.7-flash"])("accepts health and detections for %s", async (model) => {
     const { fetcher, client } = setup();
     fetcher.mockResolvedValueOnce(jsonResponse({ status: "ready", model, mode: "localhost_only" }));

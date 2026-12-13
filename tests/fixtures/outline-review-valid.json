@@ -1,0 +1,300 @@
+{
+  "start": {
+    "schema_version": "outline-review-1",
+    "request_id": "review-1",
+    "upload_id": "upload-1",
+    "outline": {
+      "schema_version": "outline-1",
+      "page_id": "page-1",
+      "request_id": "base-1",
+      "source_image_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "roi_revision": 2,
+      "geometry_revision": 3,
+      "roi": {
+        "id": "roof-1",
+        "revision": 1,
+        "box_2d": [ 80, 80, 340, 340 ]
+      },
+      "boundary_policy": "inner_parapet",
+      "boundary_notes": "Check the right abutment",
+      "vector_segments": [
+        {
+          "start": { "x": 300, "y": 100 },
+          "end": { "x": 300, "y": 300 }
+        }
+      ]
+    }
+  },
+  "needs_evidence": {
+    "schema_version": "outline-review-1",
+    "request_id": "review-1",
+    "identity": {
+      "review_id": "review-1",
+      "base_request_id": "base-1",
+      "page_id": "page-1",
+      "upload_id": "upload-1",
+      "source_image_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "roi_id": "roof-1",
+      "roi_annotation_revision": 1,
+      "roi_revision": 2,
+      "geometry_revision": 3,
+      "boundary_policy": "inner_parapet",
+      "boundary_notes_hash": "6f550d781114a5084bd68b7e5865471434bc0ccd8480db6c47ea613789533cb1"
+    },
+    "step": 1,
+    "continuation_id": "next-1",
+    "status": "needs_evidence",
+    "expires_at_ms": 1800000090000,
+    "tiles": [
+      {
+        "tile_id": "tile-1",
+        "source_bounds": {
+          "left": 280.25,
+          "top": 80.5,
+          "right": 320.25,
+          "bottom": 320.5
+        },
+        "max_side_px": 512,
+        "max_png_bytes": 1000000,
+        "max_strokes": 4000
+      }
+    ]
+  },
+  "available": {
+    "schema_version": "outline-review-1",
+    "request_id": "resume-1",
+    "identity": {
+      "review_id": "review-1",
+      "base_request_id": "base-1",
+      "page_id": "page-1",
+      "upload_id": "upload-1",
+      "source_image_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "roi_id": "roof-1",
+      "roi_annotation_revision": 1,
+      "roi_revision": 2,
+      "geometry_revision": 3,
+      "boundary_policy": "inner_parapet",
+      "boundary_notes_hash": "6f550d781114a5084bd68b7e5865471434bc0ccd8480db6c47ea613789533cb1"
+    },
+    "step": 1,
+    "continuation_id": "next-1",
+    "evidence": [
+      {
+        "tile_id": "tile-1",
+        "source_bounds": {
+          "left": 280.25,
+          "top": 80.5,
+          "right": 320.25,
+          "bottom": 320.5
+        },
+        "status": "available",
+        "width": 80,
+        "height": 480,
+        "source_to_tile": [ 2, 0, 0, 2, -560.5, -161 ],
+        "tile_to_source": [ 0.5, 0, 0, 0.5, 280.25, 80.5 ],
+        "png_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "png_bytes": 4096,
+        "vector_status": "complete",
+        "strokes": [
+          {
+            "id": "stroke-1",
+            "start": { "x": 300, "y": 75 },
+            "end": { "x": 300, "y": 300 },
+            "start_clipped": false,
+            "end_clipped": true
+          }
+        ]
+      }
+    ]
+  },
+  "unavailable": {
+    "schema_version": "outline-review-1",
+    "request_id": "resume-1",
+    "identity": {
+      "review_id": "review-1",
+      "base_request_id": "base-1",
+      "page_id": "page-1",
+      "upload_id": "upload-1",
+      "source_image_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "roi_id": "roof-1",
+      "roi_annotation_revision": 1,
+      "roi_revision": 2,
+      "geometry_revision": 3,
+      "boundary_policy": "inner_parapet",
+      "boundary_notes_hash": "6f550d781114a5084bd68b7e5865471434bc0ccd8480db6c47ea613789533cb1"
+    },
+    "step": 1,
+    "continuation_id": "next-1",
+    "evidence": [
+      {
+        "tile_id": "tile-1",
+        "status": "unavailable",
+        "reason": "file_unavailable"
+      }
+    ]
+  },
+  "unchanged": {
+    "schema_version": "outline-review-1",
+    "request_id": "resume-1",
+    "identity": {
+      "review_id": "review-1",
+      "base_request_id": "base-1",
+      "page_id": "page-1",
+      "upload_id": "upload-1",
+      "source_image_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "roi_id": "roof-1",
+      "roi_annotation_revision": 1,
+      "roi_revision": 2,
+      "geometry_revision": 3,
+      "boundary_policy": "inner_parapet",
+      "boundary_notes_hash": "6f550d781114a5084bd68b7e5865471434bc0ccd8480db6c47ea613789533cb1"
+    },
+    "status": "unchanged",
+    "reason_code": "original_supported",
+    "explanation": "The evidence supports the original outline.",
+    "proposals": [],
+    "issues": [],
+    "omitted_sections": [],
+    "warnings": [],
+    "run": {
+      "duration_ms": 30,
+      "provider_attempts": 0,
+      "tool_actions": 1,
+      "initial_views": 1,
+      "additional_views": 0
+    }
+  },
+  "revised": {
+    "schema_version": "outline-review-1",
+    "request_id": "resume-1",
+    "identity": {
+      "review_id": "review-1",
+      "base_request_id": "base-1",
+      "page_id": "page-1",
+      "upload_id": "upload-1",
+      "source_image_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "roi_id": "roof-1",
+      "roi_annotation_revision": 1,
+      "roi_revision": 2,
+      "geometry_revision": 3,
+      "boundary_policy": "inner_parapet",
+      "boundary_notes_hash": "6f550d781114a5084bd68b7e5865471434bc0ccd8480db6c47ea613789533cb1"
+    },
+    "status": "revised",
+    "reason_code": "path_selected",
+    "explanation": "Check a continuous right edge.",
+    "proposals": [
+      {
+        "id": "outline-1",
+        "points": [
+          { "x": 100, "y": 100 },
+          { "x": 300, "y": 100 },
+          { "x": 300, "y": 300 },
+          { "x": 100, "y": 300 }
+        ],
+        "proposed_points": [
+          { "x": 100, "y": 100 },
+          { "x": 300, "y": 100 },
+          { "x": 300, "y": 140 },
+          { "x": 296, "y": 140 },
+          { "x": 296, "y": 250 },
+          { "x": 300, "y": 250 },
+          { "x": 300, "y": 300 },
+          { "x": 100, "y": 300 }
+        ],
+        "edges": [
+          { "index": 0, "support": 1, "source": "vector", "ambiguous": false },
+          { "index": 1, "support": 0.7, "source": "vector", "ambiguous": true },
+          { "index": 2, "support": 1, "source": "vector", "ambiguous": false },
+          { "index": 3, "support": 1, "source": "vector", "ambiguous": false }
+        ],
+        "warnings": [
+          "Check the inferred right edge."
+        ],
+        "inferred_edges": [ 1 ],
+        "area_vs_fitted": {
+          "added_px2": 440,
+          "removed_px2": 0
+        },
+        "area_vs_proposed": {
+          "added_px2": 440,
+          "removed_px2": 0
+        }
+      }
+    ],
+    "issues": [
+      {
+        "issue_id": "issue-1",
+        "proposal_id": "outline-1",
+        "start_edge": 1,
+        "end_edge": 5,
+        "decision": "select",
+        "reason_code": "continuous_face",
+        "explanation": "The wall line continues across the return.",
+        "evidence_ids": [
+          "tile-1",
+          "stroke-1"
+        ]
+      }
+    ],
+    "omitted_sections": [],
+    "warnings": [],
+    "run": {
+      "duration_ms": 30,
+      "provider_attempts": 2,
+      "tool_actions": 4,
+      "initial_views": 1,
+      "additional_views": 0
+    }
+  },
+  "inconclusive": {
+    "schema_version": "outline-review-1",
+    "request_id": "resume-1",
+    "identity": {
+      "review_id": "review-1",
+      "base_request_id": "base-1",
+      "page_id": "page-1",
+      "upload_id": "upload-1",
+      "source_image_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "roi_id": "roof-1",
+      "roi_annotation_revision": 1,
+      "roi_revision": 2,
+      "geometry_revision": 3,
+      "boundary_policy": "inner_parapet",
+      "boundary_notes_hash": "6f550d781114a5084bd68b7e5865471434bc0ccd8480db6c47ea613789533cb1"
+    },
+    "status": "inconclusive",
+    "reason_code": "evidence_unavailable",
+    "explanation": "The original file is unavailable.",
+    "proposals": [],
+    "issues": [
+      {
+        "issue_id": "issue-1",
+        "proposal_id": "outline-1",
+        "start_edge": 1,
+        "end_edge": 5,
+        "decision": "defer",
+        "reason_code": "missing_detail",
+        "explanation": "Check the right abutment manually.",
+        "evidence_ids": []
+      }
+    ],
+    "omitted_sections": [
+      {
+        "proposal_id": "outline-1",
+        "start_edge": 1,
+        "end_edge": 5
+      }
+    ],
+    "warnings": [
+      "Review incomplete."
+    ],
+    "run": {
+      "duration_ms": 30,
+      "provider_attempts": 0,
+      "tool_actions": 1,
+      "initial_views": 1,
+      "additional_views": 0
+    }
+  }
+}

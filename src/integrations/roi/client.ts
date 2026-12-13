@@ -219,6 +219,7 @@ export function createRoiClient(options: ClientOptions = {}) {
 
   return {
     enabled,
+    outlineReviewEnabled: enabled && import.meta.env.VITE_OUTLINE_REVIEW_ENABLED === "true",
     /** True while any request is waiting for the API to finish restarting. */
     serviceRestarting: () => restartWaits > 0,
     subscribeServiceRestart(listener: () => void) {

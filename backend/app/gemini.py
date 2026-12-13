@@ -77,6 +77,10 @@ class GeminiProvider:
     def ready(self) -> bool:
         return self.settings.allow_live and bool(self.settings.api_key)
 
+    @property
+    def outline_review_ready(self) -> bool:
+        return self.settings.outline_review_enabled and self.ready
+
     def get_client(self) -> genai.Client:
         if not self.ready:
             raise RoiError("provider_not_configured", 503)

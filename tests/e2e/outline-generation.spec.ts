@@ -15,6 +15,7 @@ test("generates a reviewable stepped outline, applies without filling its notch,
     { x: 512, y: 46 }, { x: 511, y: 70 }, { x: 510, y: 100 }, { x: 390, y: 100 }];
   await page.route("http://127.0.0.1:4199/api/roi/v1/**", async route => {
     const request = route.request();
+    expect(request.url(), "Disabled outline review must send no requests, including preflights").not.toContain("/outline-reviews");
     const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type",
       "access-control-allow-methods": "POST, OPTIONS" };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
