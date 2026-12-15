@@ -27,6 +27,8 @@ export async function createReviewTilePdf() {
   page.drawLine({ start: { x: 100, y: 55 }, end: { x: 100, y: 56 }, thickness: 0.3 });
   page.drawLine({ start: { x: 120.5, y: 25 }, end: { x: 120.5, y: 150 }, thickness: 0.25 });
   page.drawLine({ start: { x: 120.5, y: 75.25 }, end: { x: 121, y: 75.25 }, thickness: 0.25 });
+  page.drawText("250 mm", { x: 110, y: 70, size: 4 });
+  page.drawText("Private", { x: 110, y: 57, size: 4 });
   // Independently measurable centre in the cropped, rotated scale-2 frame: (129.5, 200.5).
   page.drawRectangle({ x: 119.5, y: 74.25, width: 2, height: 2, color: rgb(1, 0, 0) });
   return { name: "rotated-crop.pdf", mimeType: "application/pdf", buffer: Buffer.from(await document.save()) };

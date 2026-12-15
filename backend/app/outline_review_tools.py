@@ -10,10 +10,15 @@ Issue IDs are grouped section IDs. Inspecting an unflagged edge or corner
 also makes its section ID available for a decision. All comparisons use the
 two issued anchors in stored order. Keep image bytes separate from metadata.
 """
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import islice
-from typing import Sequence
+from time import monotonic
+from typing import Callable, Sequence
+
+from shapely import union_all
+from shapely.geometry import LineString, box
 
 from . import outline_geometry as g
 from .outline_models import OutlineResponse
@@ -21,13 +26,15 @@ from .outline_review_actions import (
     Candidate, ComparePaths, FindSnapTargets, FinishReview, InspectSection, PointChain,
     PreviewPolyline, ReviewScope, SelectRoute, ToolBatch,
 )
+from .outline_review_boundary import BoundaryAssessment, assess_boundary
+from .outline_review_dimensions import DimensionEvidence, Measurement
 from .outline_review_geometry import (
     Bounds, DimensionWitness, Path, PathEvidence, Section, audit_sections, follows_faces,
-    identifier, inferred_routes, matches_witness, measure_path, window,
+    identifier, inferred_routes, measure_path, path_kind, reliable, window,
 )
 from .outline_review_graph import SnapTarget, StrokeGraph, StrokeIndex, build_graph
 from .outline_review_models import (
-    MAX_STROKES, OutlineReviewResult, OutlineReviewStart, ReviewedProposal, ReviewIdentity,
+    OutlineReviewResult, OutlineReviewStart, ReviewedProposal, ReviewIdentity,
     ReviewIssue, ReviewStroke,
 )
 from .outline_review_splice import Edit, validate_edits
@@ -66,6 +73,15 @@ class Route:
     rejection: str | None
     # A local preview only. Finalisation recomposes and checks all components.
     draft: ReviewedProposal | None
+    kind: str
+    required_evidence_ids: tuple[str, ...]
+    assessment: BoundaryAssessment
+
+    def summary(self):
+        a = self.assessment
+        return dict(original=self.original, joins=tuple(j["support"] for j in a.joins),
+                    continuous_px=a.continuous_px, inferred_px=a.inferred_px,
+                    turns=self.evidence.turns, face=a.face, measurement=a.measurement)
 
 
 @dataclass(frozen=True)
@@ -74,6 +90,7 @@ class Comparison:
     routes: tuple[Route, ...]
     ambiguous: bool
     truncated: bool
+    menu_limited: bool
 
 
 @dataclass(frozen=True)
@@ -85,6 +102,8 @@ class Inspection:
     images: SectionImages | None
     snaps: SnapResult
     comparison: Comparison
+    focus_id: str
+    measurements: tuple[Measurement, ...]
 
 
 @dataclass(frozen=True)
@@ -104,6 +123,12 @@ class _View:
     evidence: set[str]
     truncated: bool
     has_evidence: bool
+    focus_id: str
+    index: StrokeIndex
+    coverage_missing: bool
+    measurements: tuple[Measurement, ...]
+    menu_limited: bool = False
+    ambiguous_options: bool = False
 
 
 def _changed_span(section: Section, route: Route) -> Edit:
@@ -125,7 +150,16 @@ class OutlineReviewTools:
     def __init__(self, start: OutlineReviewStart, base: OutlineResponse, page_size: tuple[int, int], *,
                  source: g.SourceRaster | None = None, strokes: Sequence[ReviewStroke] | None = None,
                  witnesses: Sequence[DimensionWitness] = (), draft_revision: int = 0,
-                 truncated: bool = False):
+                 truncated: bool = False, recorder: Callable[[dict], None] | None = None):
+        started = monotonic()
+        self._recorder = recorder
+        self._statuses: dict[str, str] = {}
+        self._received: dict[str, tuple[int, int]] = {}
+        # Run-local, bound to this upload, source hash, revisions and calibration by check_request.
+        self._coverage: dict[str, list[tuple[Bounds, set[str]]]] = {}
+        self._dimensions: dict[str, list[DimensionEvidence]] = {}
+        self._annotations: set[str] = set()
+        self._version = start.schema_version
         self._identity = ReviewIdentity.from_start(start)
         self._scope = ReviewScope(review_id=start.request_id, draft_revision=draft_revision)
         request = start.outline
@@ -138,6 +172,7 @@ class OutlineReviewTools:
         if not base.proposals:
             raise ValueError("no_reviewable_outline")
         self._proposals = tuple(p.model_copy(deep=True) for p in base.proposals)
+        self._windings = {p.id: 1 if g._area([(q.x, q.y) for q in p.points]) > 0 else -1 for p in self._proposals}
         self._bounds = g._bounds(request.roi.box_2d, *page_size)
         self._source = None if source is None else g.SourceRaster(source.gray.copy(), source.origin, page_size)
         self._tiles: dict[tuple[str, Bounds], bytes] = {}
@@ -165,9 +200,56 @@ class OutlineReviewTools:
                                   StrokeIndex(tuple(by_id.values())) if witnesses else self._index, witnesses)
         self.sections = {s.section_id: s for s in sections}
         self.issues = tuple(s for s in sections if s.kind == "issue")
+        self._owners = {(s.proposal_id, i): s for s in self.issues for i in s.disputed_edges}
         self._views: dict[str, _View] = {}
         self._initial: tuple[Inspection, ...] | None = None
         self._actions = self._additional = 0
+        if self._recorder:
+            for rank, section in enumerate(self.issues):
+                self._record("audit", section, rank=rank, skipped_initial=rank >= 3,
+                             reasons=section.reasons, elapsed_ms=(monotonic() - started) * 1000)
+
+    def _outside(self, section):
+        edges = self._originals[section.proposal_id].edges
+        return edges[section.indices[0] - 1], edges[section.indices[-1]]
+
+    def owner(self, section):
+        """A zoom changes evidence, never the permission or the fixed corners."""
+        if section.kind == "issue":
+            return section
+        owners = {self._owners.get((section.proposal_id, i)) for i in section.disputed_edges}
+        return next((s for s in self.issues if s in owners), section)
+
+    def add_coverage(self, sid, bounds, strokes, dimensions: DimensionEvidence):
+        # Only called for complete, identity-checked native windows. A nearby
+        # view of a different issue cannot make a partial batch authoritative.
+        owner = self.owner(self.sections[sid])
+        self._coverage.setdefault(owner.section_id, []).append((bounds, {s.id for s in strokes}))
+        self._annotations.update(dimensions.annotation_ids)
+        self._dimensions.setdefault(owner.section_id, []).append(dimensions)
+        witnesses = {m.witness.stroke_id for m in dimensions.measurements if m.status == "verified"}
+        self._witnesses.update((s.id, s) for s in strokes if s.id in witnesses)
+
+    def record_tile(self, sid, strokes):
+        """Count the native batch before removing annotations or incomplete coverage."""
+        if self._recorder:
+            self._received[sid] = len(strokes), sum(s.start_clipped + s.end_clipped for s in strokes)
+
+    def _local_index(self, section, radius):
+        if not self._statuses:  # Explicit offline fixtures provide their own complete stroke set.
+            return self._index, False
+        regions = self._coverage.get(section.section_id, [])
+        ids = set().union(*(ids for _, ids in regions))
+        index = StrokeIndex([s for s in self._strokes if s.id in ids])
+        corridor = LineString(section.path).buffer(radius).intersection(box(*self._bounds))
+        covered = union_all([box(*bounds) for bounds, _ in regions])
+        return index, not covered.covers(corridor)
+
+    def _record(self, event, section, view=None, **fields):
+        self._recorder(dict(event=event, proposal_id=section.proposal_id, issue_id=section.section_id,
+                            view_id=view.id if view else None, section_indices=section.indices,
+                            disputed_edges=section.disputed_edges, anchors=(section.path[0], section.path[-1]),
+                            outside=[e.model_dump() for e in self._outside(section)], **fields))
 
     def _validate(self, edits):
         return validate_edits(self._proposals, edits, self._bounds, self._strokes,
@@ -182,7 +264,7 @@ class OutlineReviewTools:
             return None
         labels = tuple(f"C{i}" for i in view.section.indices)
         return render_section(self._source, view.bounds, view.section.path, labels, draft,
-                              tile_png=self._tiles.get((view.section.section_id, view.bounds)))
+                              tile_png=self._tiles.get((view.focus_id, view.bounds)))
 
     @contextmanager
     def rendering(self, source: g.SourceRaster, tiles: dict[tuple[str, Bounds], bytes]):
@@ -196,11 +278,12 @@ class OutlineReviewTools:
             if self._initial:
                 self._initial = tuple(replace(view, images=None) for view in self._initial)
 
-    def local_evidence(self, strokes: Sequence[ReviewStroke], incomplete: set[str]) -> None:
+    def local_evidence(self, strokes: Sequence[ReviewStroke], incomplete: set[str], *, statuses=None) -> None:
         """Replace the coarse audit vectors without changing any issued section IDs."""
-        self._strokes = tuple(s for s in strokes if s.id not in self._witnesses)
+        self._strokes = tuple(s for s in strokes if s.id not in self._witnesses and s.id not in self._annotations)
         self._index = StrokeIndex(self._strokes)
         self._incomplete = incomplete.copy()
+        self._statuses = dict(statuses or {})
 
     def initial_views(self) -> tuple[Inspection, ...]:
         """Precompute the highest-ranked sections. Clean proposals cost no views."""
@@ -211,41 +294,165 @@ class OutlineReviewTools:
     def inspection_bounds(self, section: Section, context_px: int) -> Bounds:
         left, top, right, bottom = self._bounds
         # A zero-context request still needs enough width for the path corridor.
-        x, y, u, v = window(section.path, max(5 * self._snap, context_px))
+        focus = section.path[1:2] if section.kind == "corner" else section.path
+        x, y, u, v = window(focus, max(5 * self._snap, context_px))
         return max(left, x), max(top, y), min(right, u), min(bottom, v)
 
-    def _inspect(self, section, context_px, detail):
+    def _inspect(self, focus, context_px, detail):
+        started = monotonic()
+        section = self.owner(focus)
         radius = 5 * self._snap
-        bounds = self.inspection_bounds(section, context_px)
-        local = self._index.query(bounds)
-        graph = build_graph(local[:MAX_STROKES], section.path, radius) if local else None
-        truncated = (self._truncated or section.section_id in self._incomplete
-                     or len(local) > MAX_STROKES or bool(graph and graph.truncated))
+        bounds = self.inspection_bounds(focus, context_px)
+        index, missing = self._local_index(section, radius)
+        dimensions = self._dimensions.get(section.section_id, ())
+        missing |= any(d.incomplete for d in dimensions)
+        if detail == "high" and self._statuses and self._statuses.get(focus.section_id) != "complete":
+            missing = True
+        local = index.query(self.inspection_bounds(section, 0))
+        graph = build_graph(local, section.path, radius) if local else None
+        constructed = monotonic()
+        losses = Counter()
+        truncated = (self._truncated or focus.section_id in self._incomplete
+                     or missing and bool(local) or bool(graph and graph.truncated))
         quality = ("truncated" if truncated else "vector" if local else
                    "raster_only" if self._source else "unavailable")
-        if detail == "high" and (section.section_id, bounds) not in self._tiles:
+        if detail == "high" and (focus.section_id, bounds) not in self._tiles:
             # Only the browser bridge can turn this into a higher-resolution view.
             quality = "high_detail_unavailable"
-        view_id = identifier("view", section.section_id, bounds, detail, self._additional)
+        view_id = identifier("view", section.section_id, focus.section_id, bounds, detail, self._additional)
+        measurements = {(m.witness, m.status): m for d in dimensions for m in d.for_section(section, view_id)}
+        verified = {m.witness.stroke_id for m in measurements.values() if m.status == "verified"}
+        if verified:
+            section = replace(section, witness_ids=tuple(sorted(verified.union(section.witness_ids))))
         view = _View(view_id, section, bounds, graph, {}, {}, {view_id, *section.witness_ids}, truncated,
-                     self._source is not None or bool(graph and graph.targets))
-        self._views[section.section_id] = view
+                     self._source is not None or bool(graph and graph.targets), focus.section_id, index, missing,
+                     tuple(measurements.values()))
+        view.evidence.update(m.evidence_id for m in measurements.values())
         snaps = self._targets(view)
-        original = self._route(view, section.path, original=True)
-        if graph and not truncated and section.anchor_ids[0] != section.anchor_ids[1]:
-            hypotheses = inferred_routes(section, self._index,
-                                        [self._witnesses[w] for w in section.witness_ids],
-                                        graph.targets, 3 * self._snap, self._source)
-            options = [(path, ()) for path in graph.paths() if path != original.edit.points]
-            options.extend(islice(hypotheses, MAX_PATHS))
-            for path, inferred in options:
-                if not inferred and not self._eligible(view, path):
-                    continue
-                if len(view.routes) == MAX_PATHS:
-                    view.truncated = True
-                    break
-                self._route(view, path, inferred=inferred)
-        return Inspection(view.id, section, bounds, quality, self._images(view), snaps, self._comparison(view))
+        self._issue(view, self._route(view, section.path, original=True))
+        considered = []
+        if "unstable_anchors" in section.reasons:
+            losses["unstable_anchors"] += 1
+        elif graph and not truncated and section.anchor_ids[0] != section.anchor_ids[1]:
+            considered = self._menu(view, losses)
+        filtered = monotonic()
+        images = self._images(view)
+        # A timeout may request fallback during construction. Only publish a
+        # complete menu, including its original route, to the finish handler.
+        self._views[section.section_id] = view
+        if self._recorder:
+            self._trace_view(view, snaps, local, losses, considered, detail, quality, started, constructed, filtered)
+        return Inspection(view.id, section, bounds, quality, images, snaps, self._comparison(view),
+                          focus.section_id, view.measurements)
+
+    def _menu(self, view, losses):
+        """Validate bounded proposals first. Rejections cannot crowd out valid options."""
+        section, graph = view.section, view.graph
+        errors = []
+        hypotheses = inferred_routes(section, view.index, [self._witnesses[w] for w in section.witness_ids],
+                                    graph.targets, 3 * self._snap, self._source, rejected=errors)
+        options = [(path, ()) for path in graph.paths() if path != section.path]
+        options.extend(islice(hypotheses, MAX_PATHS))
+        losses.update(errors)
+        baseline = LineString(section.path)
+        seen, considered = [baseline], []
+        for path, inferred in options:
+            shape = LineString(path)
+            if any(shape.hausdorff_distance(other) <= g.EPS for other in seen):
+                losses["duplicate_path"] += 1
+                continue
+            if not inferred and not self._eligible(view, path):
+                losses["unsupported_face"] += 1
+                continue
+            seen.append(shape)
+            route = self._route(view, path, inferred=inferred)
+            if route.rejection:
+                losses[route.rejection] += 1
+            considered.append(route)
+
+        def rank(route):
+            path = route.edit.points
+            return (bool(route.rejection), sum(j["support"] != "drawn" for j in route.assessment.joins),
+                    route.assessment.measurement != "verified", not route.evidence.continuous,
+                    -round(route.evidence.support, 6),
+                    round(route.evidence.unsupported_px, 6), len(route.conflicts),
+                    round(LineString(path).hausdorff_distance(baseline), 6), min(path, path[::-1]))
+
+        # An equally plausible second reading is a reason to inspect, never
+        # permission to select the shortest or smoothest path.
+        def competing(route):
+            return replace(route, rejection="competing_boundary", draft=route.draft if route.original else None,
+                           conflicts=tuple(sorted({*route.conflicts, "competing_boundary"})))
+
+        viable = [r for r in considered if not r.rejection]
+        current = next(iter(view.routes.values()))
+        if len(viable) > 1:
+            view.ambiguous_options = True
+            considered = [r if r.rejection else competing(r) for r in considered]
+            losses["competing_boundary"] += len(viable)
+        if not current.rejection and (viable or any(r.rejection in {
+                "supported_return", "competing_boundary", "deck_face_uncertain"} for r in considered)):
+            view.routes[current.candidate_id] = competing(current)
+        # Preserve a representative of each valid interpretation first.
+        ordered = sorted(considered, key=rank)
+        first = {}
+        for route in ordered:
+            first.setdefault(route.kind, route.candidate_id)
+        ordered.sort(key=lambda r: (bool(r.rejection), r.candidate_id not in first.values()))
+        for route in ordered:
+            if len(view.routes) < MAX_PATHS:
+                self._issue(view, route)
+            else:
+                view.menu_limited = True
+                losses["rejection_not_shown" if route.rejection else "valid_dropped_by_ranking"] += 1
+        return considered
+
+    def _trace_view(self, view, snaps, local, losses, considered, detail, quality, started, constructed, filtered):
+        section, graph = view.section, view.graph
+        reasons = []
+        if section.anchor_ids[0] == section.anchor_ids[1]:
+            reasons.append("coincident_anchors")
+        if self._truncated or view.focus_id in self._incomplete:
+            reasons.append("vectors_truncated")
+        if view.coverage_missing:
+            reasons.append("incomplete_coverage")
+        if graph:
+            reasons.extend(graph.limits)
+        else:
+            reasons.append("no_local_strokes")
+        routes = list(view.routes.values())
+        reasons.extend(losses)
+        empty = not any(not r.rejection for r in routes[1:])
+        if empty and not reasons:
+            reasons.append("only_original" if graph.paths() else "no_connected_path")
+
+        def describe(r):
+            return dict(candidate_id=r.candidate_id, original=r.original, rejection=r.rejection,
+                        points=r.edit.points, kind=r.kind, required_evidence_ids=r.required_evidence_ids,
+                        boundary=r.assessment.summary())
+
+        # Select the least supported disputed segment and inspect the weaker
+        # of its two joins. Physical ties are independent of the ring order.
+        i = min((j for j, edge in enumerate(section.indices[:-1]) if edge in section.disputed_edges),
+                key=lambda j: (measure_path(section.path[j:j+2], view.index).support,
+                               sorted(section.path[j:j+2])))
+        ends = {t.point for t in graph.targets if t.kind == "endpoint" and not t.clipped} if graph else set()
+        corner = min((i, i + 1), key=lambda j: (section.path[j] in ends, section.path[j]))
+        received, clipped = self._received.get(view.focus_id, (None, None))
+        self._record(
+            "view", section, view, bounds=view.bounds, detail=detail, quality=quality,
+            vector_status=self._statuses.get(view.focus_id, "source"), focus_id=view.focus_id,
+            coverage_complete=not view.coverage_missing,
+            received_strokes=received, received_clipped_ends=clipped,
+            clipped_ends=sum(s.start_clipped + s.end_clipped for s in local),
+            local_strokes=len(local), graph=graph.stats if graph else {}, limits=graph.limits if graph else (),
+            targets_shown=len(snaps.targets), snap_display_limited=bool(graph and len(graph.targets) > MAX_TARGETS),
+            losses=dict(losses), reasons=reasons, blocking_reason=reasons[0] if empty else None,
+            focus_corner=section.indices[corner], focus_edge=section.indices[i],
+            candidates=[describe(r) for r in routes], distinct_paths=dict(Counter(r.kind for r in considered)),
+            filtered_candidates=[describe(r) for r in considered if r.candidate_id not in view.routes],
+            construction_ms=(constructed - started) * 1000, filtering_ms=(filtered - constructed) * 1000,
+            rendering_ms=(monotonic() - filtered) * 1000)
 
     def _targets(self, view, kinds=None):
         targets = []
@@ -254,18 +461,18 @@ class OutlineReviewTools:
                 continue
             if len(targets) == MAX_TARGETS:
                 return SnapResult(view.section.section_id, tuple(targets), True)
-            pid = identifier("point", self._key, tuple(round(float(v), 8) for v in t.point))
+            pid = identifier("point", view.id, tuple(round(float(v), 8) for v in t.point))
             ids = t.stroke_ids[:MAX_TARGET_REFERENCES]
             targets.append(Target(t.point, t.kind, ids, t.clipped, t.gap_px, pid))
             view.evidence.update((pid, *ids))
             if not t.clipped and t.kind in ("endpoint", "finite_crossing"):
                 view.points[pid] = t.point
-        return SnapResult(view.section.section_id, tuple(targets), view.truncated)
+        return SnapResult(view.section.section_id, tuple(targets), False)
 
     @staticmethod
     def _comparison(view):
         return Comparison(view.section.section_id, tuple(view.routes.values()),
-                          len(view.routes) > 1 or bool(view.section.reasons), view.truncated)
+                          len(view.routes) > 1 or bool(view.section.reasons), view.truncated, view.menu_limited)
 
     def _eligible(self, view: _View, path: Path) -> bool:
         if view.graph is None or not view.graph.supports_path(path):
@@ -279,11 +486,9 @@ class OutlineReviewTools:
         cid = identifier("path", view.id, path, inferred)
         if cid in view.routes:
             return view.routes[cid]
-        if len(view.routes) >= MAX_PATHS:
-            raise ValueError("review_path_limit")
         span = section.span
         edit = Edit(span.proposal_id, span.start_edge, span.end_edge, path, inferred)
-        evidence = measure_path(path, self._index)
+        evidence = measure_path(path, view.index)
         evidence = replace(evidence, stroke_ids=evidence.stroke_ids[:MAX_PATH_REFERENCES])
         conflicts = set(section.reasons)
         rejection = None
@@ -291,13 +496,8 @@ class OutlineReviewTools:
         if not original:
             # The unchanged sides just outside the directed replacement anchor
             # the edit. Several unsupported sides cannot vouch for each other.
-            edges = draft.edges
-            anchors = (edges[span.start_edge-1], edges[(span.end_edge+1) % len(edges)])
-            if any(e.source == "unsupported" or e.support < .55 or e.ambiguous for e in anchors):
+            if "unstable_anchors" in section.reasons or not all(map(reliable, self._outside(section))):
                 rejection = "unstable_anchors"
-            elif any(not any(matches_witness(a, b, self._witnesses[w], 5 * self._snap)
-                             for a, b in zip(path, path[1:])) for w in section.witness_ids):
-                rejection = "unresolved_dimension_conflict"
             else:
                 try:
                     draft = next(p for p in self._validate([edit]) if p.id == section.proposal_id)
@@ -309,12 +509,27 @@ class OutlineReviewTools:
                 conflicts.add("inferred_boundary_segments")
             if evidence.turns < next(iter(view.routes.values())).evidence.turns:
                 conflicts.add("check_genuine_return")
-        route = Route(cid, sid, edit, original, evidence, tuple(sorted(conflicts)), rejection, draft)
-        view.routes[cid] = route
-        view.evidence.update((cid, *evidence.stroke_ids))
-        return route
+        assessment = assess_boundary(
+            view, cid, path, evidence, inferred, evidence if original else next(iter(view.routes.values())).evidence,
+            self._windings[section.proposal_id], self._identity.boundary_policy, 5 * self._snap, self._source,
+            [self._witnesses[w] for w in section.witness_ids])
+        rejection = rejection or assessment.rejection
+        if rejection:
+            conflicts.add(rejection)
+        return Route(cid, sid, edit, original, evidence, tuple(sorted(conflicts)), rejection,
+                     draft if original or not rejection else None, path_kind(section.path, path, inferred),
+                     assessment.required_ids, assessment)
+
+    @staticmethod
+    def _issue(view, route):
+        if route.candidate_id not in view.routes and len(view.routes) >= MAX_PATHS:
+            raise ValueError("review_path_limit")
+        view.routes[route.candidate_id] = route
+        view.evidence.update((route.candidate_id, *route.evidence.stroke_ids, *route.required_evidence_ids))
 
     def _view(self, sid):
+        if sid in self.sections:
+            sid = self.owner(self.sections[sid]).section_id
         if sid not in self._views:
             raise ValueError("unviewed_review_section")
         return self._views[sid]
@@ -334,6 +549,11 @@ class OutlineReviewTools:
         if view.truncated or not self._eligible(view, path):
             raise ValueError("unverified_review_chain")
         route = self._route(view, path)
+        if not route.rejection and (view.ambiguous_options or any(
+                not r.original and not r.rejection and LineString(r.edit.points).hausdorff_distance(
+                    LineString(path)) > g.EPS for r in view.routes.values())):
+            route = replace(route, rejection="competing_boundary", draft=None)
+        self._issue(view, route)
         return Preview(route, self._images(view, path))
 
     def check_batch(self, batch: ToolBatch) -> list[InspectSection]:
@@ -344,17 +564,19 @@ class OutlineReviewTools:
             raise ValueError("review_tool_limit")
         if len({a.section_id for a in inspecting}) != len(inspecting):
             raise ValueError("duplicate_review_inspection")
-        requested = {a.section_id for a in inspecting}
+        requested = set()
         for action in inspecting:
             section = self.sections.get(action.section_id)
             if not section or section.proposal_id != action.proposal_id:
                 raise ValueError("unknown_review_section")
+            requested.add(self.owner(section).section_id)
         for action in batch.actions:
             if isinstance(action, (ComparePaths, FindSnapTargets)):
-                if action.section_id not in requested:
+                section = self.sections.get(action.section_id)
+                if not section or self.owner(section).section_id not in requested:
                     self._view(action.section_id)
                 if isinstance(action, ComparePaths):
-                    anchors = self.sections[action.section_id].anchor_ids
+                    anchors = self.owner(section).anchor_ids
                     if (action.start_anchor_id, action.end_anchor_id) != anchors:
                         raise ValueError("invalid_review_anchors")
             if isinstance(action, PreviewPolyline):
@@ -365,7 +587,8 @@ class OutlineReviewTools:
                         raise ValueError("unknown_review_candidate")
                 else:
                     view = self._view(route.section_id)
-                    if ((route.point_ids[0], route.point_ids[-1]) != view.section.anchor_ids
+                    if (view.section.section_id in requested
+                            or (route.point_ids[0], route.point_ids[-1]) != view.section.anchor_ids
                             or any(pid not in view.points for pid in route.point_ids[1:-1])):
                         raise ValueError("invalid_review_points")
         return inspecting
@@ -411,11 +634,14 @@ class OutlineReviewTools:
                 raise ValueError("evidence_unavailable")
             if isinstance(decision, SelectRoute):
                 route = view.routes.get(decision.candidate_id)
-                if route is None or route.original or route.rejection:
+                if route is None or route.original:
                     raise ValueError("invalid_review_selection")
+                self._check_decision(view, route, decision)
                 selected.append(route)
             else:
                 section = self.sections[decision.issue_id]
+                if decision.decision == "keep":
+                    self._check_decision(view, next(iter(view.routes.values())), decision)
                 locked.update((section.proposal_id, i) for i in section.disputed_edges)
         # Different section IDs can refer to the same original side. A more
         # local selection cannot override a keep/defer elsewhere in this turn.
@@ -429,8 +655,18 @@ class OutlineReviewTools:
         proposals = self._validate(edits) if edits else []
         return proposals, {code for route in selected for code in route.conflicts}
 
+    def _check_decision(self, view, route, decision):
+        if route.rejection:
+            raise ValueError(route.rejection)
+        if view.truncated or view.coverage_missing:
+            raise ValueError("incomplete_coverage")
+        if not set(route.required_evidence_ids).issubset(decision.evidence_ids):
+            raise ValueError("missing_transition_evidence")
+        if self._annotations and self._annotations.intersection(measure_path(route.edit.points, view.index).stroke_ids):
+            raise ValueError("stale_boundary_evidence")
+
     def finish(self, turn: FinishReview | None, *, request_id: str | None = None,
-               duration_ms: float = 0., provider_attempts: int = 0) -> OutlineReviewResult:
+               duration_ms: float = 0., provider_attempts: int = 0, record: bool = True) -> OutlineReviewResult:
         """No turn means skip a clean ring or defer the outstanding issues.
 
         Even prevalidated previews must pass together. A failed selection
@@ -439,6 +675,8 @@ class OutlineReviewTools:
         if turn is not None:
             self._check_scope(turn)
         decisions = {d.issue_id: d for d in turn.decisions} if turn else {}
+        started = monotonic()
+        attempted = decisions
         failure, conflicts = None, set()
         try:
             proposals, conflicts = self._resolve(decisions)
@@ -462,6 +700,25 @@ class OutlineReviewTools:
                 fields = dict(issue_id=section.section_id, decision="defer", evidence_ids=[],
                               reason_code=failure or "unreviewed_section",
                               explanation=section.explanation)
+            view = self._views.get(section.section_id)
+            if view and self._version == "outline-review-2":
+                original, *options = view.routes.values()
+                fields["comparison"] = [original.summary()]
+                if isinstance(decision, SelectRoute):
+                    fields["comparison"].append(view.routes[decision.candidate_id].summary())
+                elif options and fields["decision"] == "defer":
+                    fields["comparison"].append(options[0].summary())
+            if fields["decision"] == "defer" and view:
+                original = next(iter(view.routes.values()))
+                message = {
+                    "conflicting_measurements": "The measured distance conflicts with the drawing. Check the scale and both faces.",
+                    "competing_boundary": "Two paths may follow different faces. Check both joins on the original drawing.",
+                    "supported_return": "Visible connectors support the return. Check both turns before changing this wall.",
+                    "incomplete_coverage": "The view does not establish both joins. Check this section on the original drawing.",
+                    "missing_transition_evidence": "The review did not explain each change of face. Check both joins.",
+                }.get(failure or original.rejection)
+                if message:
+                    fields["explanation"] = (message + " " + section.explanation)[:500]
             issues.append(ReviewIssue(**section.span.model_dump(), **fields))
 
         unresolved = bool(pending) or any(i.decision == "defer" for i in issues)
@@ -484,8 +741,19 @@ class OutlineReviewTools:
             status, code = "unchanged", "original_supported" if issues else "no_detected_risks"
             explanation = ("The reviewed sections retain the original boundary." if issues
                            else "No disputed sections were detected. The original proposal is unchanged.")
+        if record and self._recorder:
+            displayed = {p.id: [(v.x, v.y) for v in p.points] for p in proposals or self._proposals}
+            for sid in dict.fromkeys([*self._views, *(s.section_id for s in self.issues)]):
+                decision = attempted.get(sid)
+                section = self.sections[sid]
+                self._record("decision", section, self._views.get(sid),
+                             decision=decision.decision if decision else "defer",
+                             candidate_id=getattr(decision, "candidate_id", None),
+                             evidence_ids=decision.evidence_ids if decision else [],
+                             validation_failure=failure, displayed_points=displayed[section.proposal_id],
+                             elapsed_ms=(monotonic() - started) * 1000)
         return OutlineReviewResult(
-            schema_version="outline-review-1", request_id=request_id or self._identity.review_id,
+            schema_version=self._version, request_id=request_id or self._identity.review_id,
             identity=self._identity.model_copy(deep=True), status=status, reason_code=code,
             explanation=explanation, proposals=proposals, issues=issues, omitted_sections=omitted,
             warnings=warnings, run=dict(duration_ms=duration_ms, provider_attempts=provider_attempts,

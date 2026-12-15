@@ -1,7 +1,7 @@
 import { OPS } from "pdfjs-dist";
 import type { Point } from "@/types/roof";
 import type { VectorSegment } from "@/types/outline";
-import type { AvailableReviewTile, ReviewSourceBounds, ReviewStroke, ReviewTileRequest } from "@/types/outlineReview";
+import type { AvailableReviewTile, DimensionLabel, ReviewSourceBounds, ReviewStroke, ReviewTileRequest } from "@/types/outlineReview";
 
 type Matrix = [number, number, number, number, number, number];
 interface OperatorList { fnArray: number[]; argsArray: unknown[][] }
@@ -11,7 +11,7 @@ const multiply = (a: Matrix, b: number[]): Matrix => [
   a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
   a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
 ];
-const transform = (m: Matrix, x: number, y: number): Point => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] });
+const transform = (m: readonly number[], x: number, y: number): Point => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] });
 
 const cross = (a: Point, b: Point, p: Point) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 function clipSegment(segment: VectorSegment, polygon: Point[]): VectorSegment | null {
@@ -47,6 +47,23 @@ export function extractPdfVectorSegments(list: OperatorList, viewportTransform: 
 }
 
 export type ReviewVectors = Pick<AvailableReviewTile, "strokes" | "vector_status">;
+
+/** Numeric PDF text only. Item width is in PDF user space, independent of font scale. */
+export function pdfDimensionLabel(item: { str: string; transform: number[]; width: number; dir: string },
+  index: number, viewport: readonly number[], box: ReviewSourceBounds): DimensionLabel | undefined {
+  if (item.str.length > 24 || item.dir !== "ltr") return;
+  const match = /^(\d{1,8}(?:\.\d{1,4})?)\s*(mm|m)?$/i.exec(item.str.trim());
+  if (!match || Number(match[1]) <= 0) return;
+  const [dx, dy, , , x, y] = item.transform;
+  const advance = item.width / Math.hypot(dx, dy);
+  if (!Number.isFinite(advance) || advance <= 0) return;
+  const start = transform(viewport, x, y);
+  const end = transform(viewport, x + dx * advance, y + dy * advance);
+  if (![start, end].every(p => p.x >= box.left && p.x <= box.right && p.y >= box.top && p.y <= box.bottom)
+    || Math.hypot(start.x - end.x, start.y - end.y) < 1) return;
+  return { id: `pdf_text_${index}`, start, end, value: Number(match[1]),
+    unit: match[2] ? match[2].length === 2 ? "mm" : "m" : "unknown" };
+}
 
 export function extractPdfReviewStrokes(list: OperatorList, viewportTransform: readonly number[], width: number, height: number,
   { source_bounds, max_strokes }: Pick<ReviewTileRequest, "source_bounds" | "max_strokes">): ReviewVectors {

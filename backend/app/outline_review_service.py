@@ -13,6 +13,7 @@ from . import outline_geometry as g
 from .errors import RoiError
 from .outline_models import OutlineResponse
 from .outline_review_actions import FinishReview, ToolBatch
+from .outline_review_dimensions import detect_dimensions, validate_calibration
 from .outline_review_geometry import Bounds, Section
 from .outline_review_graph import StrokeIndex, segment
 from .outline_review_models import (
@@ -34,6 +35,8 @@ def _path(route: Route) -> dict:
     draft = route.draft
     return dict(
         candidate_id=route.candidate_id, original=route.original, points=route.edit.points,
+        kind=route.kind, required_evidence_ids=route.required_evidence_ids,
+        boundary=route.assessment.summary(),
         inferred_edges=route.edit.inferred_edges, turns=evidence.turns, support=round(evidence.support, 4),
         unsupported_px=round(evidence.unsupported_px, 3), continuous=evidence.continuous,
         stroke_ids=evidence.stroke_ids, conflicts=route.conflicts, rejection=route.rejection,
@@ -57,13 +60,16 @@ def _view(view: Inspection, status: str, native_image: bool) -> dict:
         ambiguous=view.comparison.ambiguous,
         source_to_tile=view.images.source_to_tile, tile_to_source=view.images.tile_to_source,
         paths=[_path(route) for route in view.comparison.routes], targets=_targets(view.snaps),
-        truncated=view.comparison.truncated or view.snaps.truncated,
+        focus_id=view.focus_id, truncated=view.comparison.truncated,
+        measurements=[m.summary() for m in view.measurements],
+        targets_truncated=view.snaps.truncated, menu_limited=view.comparison.menu_limited,
     )
 
 
 class OutlineReviewRunState:
     def __init__(self, start: OutlineReviewStart, base: OutlineResponse, original: bytes, overview: bytes, *,
-                 expires_at_ms: int, max_calls: int, max_response_bytes: int):
+                 expires_at_ms: int, max_calls: int, max_response_bytes: int, recorder=None):
+        self._recorder = recorder
         self.start = start.model_copy(deep=True)
         self.base = base.model_copy(deep=True)
         self.identity = ReviewIdentity.from_start(self.start)
@@ -78,6 +84,7 @@ class OutlineReviewRunState:
         self._pending: OutlineReviewNeedsEvidence | None = None
         self._batch: ToolBatch | None = None
         self._strokes: dict[str, ReviewStroke] = {}
+        self._labels = {}
         self._tile_status: dict[str, str] = {}
         self._views: dict[str, dict] = {}
         self._actions: set[str] = set()
@@ -86,7 +93,8 @@ class OutlineReviewRunState:
     def _audit(self):
         self._size = g._page_size(self.original)
         self._bounds = g._bounds(self.start.outline.roi.box_2d, *self._size)
-        self.tools = OutlineReviewTools(self.start, self.base, self._size)
+        validate_calibration(self.start, self._bounds)
+        self.tools = OutlineReviewTools(self.start, self.base, self._size, recorder=self._recorder)
 
     def _source(self) -> g.SourceRaster:
         # Decode only on a transition that will run tools. Keep the raster
@@ -101,7 +109,7 @@ class OutlineReviewRunState:
     def fallback(self, request_id: str, reason_code: str) -> OutlineReviewResult:
         if self.tools is not None:
             result = self.tools.finish(None, request_id=request_id, duration_ms=self._duration(),
-                                       provider_attempts=self.provider_attempts)
+                                       provider_attempts=self.provider_attempts, record=reason_code != "review_interrupted")
             result.status = "inconclusive"
             result.reason_code = reason_code
             result.explanation = "Review did not finish. Check the original proposal and any unresolved sections."
@@ -150,6 +158,7 @@ class OutlineReviewRunState:
             sid = tile.tile_id
             if not isinstance(tile, ReviewTile):
                 self._tile_status[sid] = tile.reason
+                self.tools.record_tile(sid, ())
                 continue
             box = tile.source_bounds
             bounds = box.left, box.top, box.right, box.bottom
@@ -166,8 +175,19 @@ class OutlineReviewRunState:
                 if (dist(*points) <= g.EPS or any(x > width or y > height for x, y in points)
                         or self._strokes.setdefault(stroke.id, stroke) != stroke):
                     raise ValueError("invalid_review_stroke")
+            for label in tile.labels or ():
+                if self._labels.setdefault(label.id, label) != label or label.id in self._strokes:
+                    raise ValueError("invalid_review_label")
+            if any(s.id in self._labels for s in tile.strokes):
+                raise ValueError("invalid_review_stroke")
+            self.tools.record_tile(sid, tile.strokes)
+            if tile.vector_status == "complete":
+                dimensions = detect_dimensions(tile, self.base.proposals, self.start.calibration,
+                                               5 * g._max_shift(self._bounds))
+                self.tools.add_coverage(sid, bounds, tile.strokes, dimensions)
         self.tools.local_evidence(tuple(self._strokes.values()),
-                                  {sid for sid, status in self._tile_status.items() if status == "truncated"})
+                                  {sid for sid, status in self._tile_status.items() if status == "truncated"},
+                                  statuses=self._tile_status)
         self._pending = None
         return tiles
 
@@ -183,10 +203,12 @@ class OutlineReviewRunState:
                 proposed_points=[(p.x, p.y) for p in proposal.proposed_points],
                 edge_ids=[s.section_id for s in component if s.kind == "edge"],
                 corner_ids=[s.section_id for s in component if s.kind == "corner"],
+                edge_owners=[self.tools.owner(s).section_id for s in component if s.kind == "edge"],
+                corner_owners=[self.tools.owner(s).section_id for s in component if s.kind == "corner"],
                 warnings=proposal.warnings,
             ))
         issues = [dict(issue_id=s.section_id, section_id=s.section_id, proposal_id=s.proposal_id,
-                       reasons=s.reasons, disputed_edges=s.disputed_edges, indices=s.indices,
+                       reasons=s.reasons, disputed_edges=s.disputed_edges, context_edges=s.context_edges, indices=s.indices,
                        anchor_ids=s.anchor_ids, impact_px2=round(s.impact_px2, 2)) for s in self.tools.issues]
         menu = dict(review_id=self.identity.review_id, draft_revision=0, boundary_policy=self.identity.boundary_policy,
                     boundary_notes=self.start.outline.boundary_notes, roi_bounds=self._bounds,
@@ -200,13 +222,14 @@ class OutlineReviewRunState:
         for output in outputs:
             if isinstance(output, Inspection):
                 sid = output.section.section_id
-                status = self._tile_status.get(sid, "source")
-                view = self._views[sid] = _view(output, status, (sid, output.bounds) in tiles)
+                status = self._tile_status.get(output.focus_id, "source")
+                view = self._views[sid] = _view(output, status, (output.focus_id, output.bounds) in tiles)
                 caption = f"{sid} {output.view_id}"
                 images.extend([(f"{caption} pristine", output.images.pristine_png),
                                (f"{caption} labelled", output.images.overlay_png),
                                (f"{caption} locator", output.images.locator_png)])
-                results.append(dict(operation="inspect_section", section_id=sid, view_id=view["view_id"]))
+                results.append(dict(operation="inspect_section", section_id=sid, focus_id=output.focus_id,
+                                    view_id=view["view_id"]))
             elif isinstance(output, Comparison):
                 results.append(dict(operation="compare_paths", section_id=output.section_id,
                                     paths=[_path(route) for route in output.routes], truncated=output.truncated))
@@ -229,12 +252,17 @@ class OutlineReviewRunState:
             self._actions.add(value)
         self._batch = batch
         requests = []
+        seen = set()
         for action in inspecting:
             section = self.tools.sections[action.section_id]
+            window = self.tools.owner(section).section_id, self.tools.inspection_bounds(section, action.context_px)
+            if window in seen:
+                raise ValueError("repeated_review_window")
+            seen.add(window)
             if action.detail == "high":
                 requests.append(self._window(section, action.context_px, high=True))
-            elif previous := self._views.get(action.section_id):
-                if previous["source_bounds"] == self.tools.inspection_bounds(section, action.context_px):
+            elif previous := self._views.get(window[0]):
+                if previous["source_bounds"] == window[1]:
                     raise ValueError("repeated_review_window")
         return requests
 

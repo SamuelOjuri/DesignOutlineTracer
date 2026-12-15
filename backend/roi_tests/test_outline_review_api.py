@@ -56,10 +56,11 @@ class Reviewer(FakeProvider):
             reply = dict(**scope, actions=[dict(operation="edit", x=123, y=456)])
         else:
             decision = dict(issue_id=view["section_id"], decision=action, reason_code="visible_face",
-                            explanation="Checked the face at both corners.", evidence_ids=[view["view_id"]])
+                            explanation="Checked the face at both corners.",
+                            evidence_ids=list(view["paths"][0]["required_evidence_ids"]))
             if action == "select":
                 choice = next(p for p in view["paths"] if not p["original"] and not p["rejection"])
-                decision.update(candidate_id=choice["candidate_id"])
+                decision.update(candidate_id=choice["candidate_id"], evidence_ids=list(choice["required_evidence_ids"]))
             reply = dict(**scope, operation="finish_review", decisions=[decision])
         return ProviderResult(json.dumps(reply))
 
@@ -79,7 +80,8 @@ def evidence(pending, request_id="resume", *, alternate=False, unavailable=False
         scale = tile["max_side_px"] / max(r-x, b-y)
         width, height = round((r-x)*scale), round((b-y)*scale)
         sx, sy = width/(r-x), height/(b-y)
-        ink = strokes(STEP + STEP[:1], FLAT[1:3] if alternate else ())
+        ring = FLAT if alternate else STEP
+        ink = strokes(ring + ring[:1])
         local = [s.model_dump() for s in ink if LineString([(s.start.x, s.start.y), (s.end.x, s.end.y)])
                  .intersects(box(x, y, r, b))]
         png = pngs[tid] = image_bytes((width, height))
@@ -154,6 +156,28 @@ class OutlineReviewApiTests(unittest.IsolatedAsyncioTestCase):
         files = {"metadata": (None, json.dumps(meta)), **{tid: (tid+".png", png, "image/png") for tid, png in pngs.items()}}
         return await self.client.post(f"{REVIEWS}/{meta['identity']['review_id']}/continue", files=files, headers=headers)
 
+    async def test_calibration_is_bound_to_both_start_and_resume(self):
+        await self.generate()
+        calibration = dict(page_id="page", source_image_hash=self.context["source_image_hash"], roi_revision=1,
+                           roi_id="roof", roi_annotation_revision=1, unit="mm", distance=200, tolerance_mm=5,
+                           confirmed_single_scale=True, start=dict(x=100, y=100), end=dict(x=600, y=100))
+        self.start.update(schema_version="outline-review-2", calibration=calibration)
+        self.assertEqual((await self.client.post(REVIEWS, json=self.start)).status_code, 422)
+        calibration["end"]["x"] = 120
+        pending = await self.pause()
+        self.assertEqual(pending["schema_version"], "outline-review-2")
+        self.assertIn("calibration_hash", pending["identity"])
+        calibration["distance"] = 300
+        self.assertEqual((await self.client.post(REVIEWS, json=self.start)).status_code, 409)
+        meta, pngs = evidence(pending)
+        stale = dict(meta, identity=dict(meta["identity"], calibration_hash="c"*64))
+        self.assertEqual((await self.resume(stale, pngs)).status_code, 409)
+        self.assertFalse(self.provider.turns)
+        response = await self.resume(meta, pngs)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["identity"], pending["identity"])
+        self.assertEqual(response.json()["schema_version"], pending["schema_version"])
+
     async def test_tool_chosen_window_changes_turn_count_and_only_the_reviewed_proposal(self):
         await self.generate()
         self.assertEqual(self.base["status"], "complete")
@@ -163,7 +187,7 @@ class OutlineReviewApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.active_calls, 0)
         self.assertEqual(self.service.total_calls, 1)
         self.assertEqual(await self.pause(), first)
-        body = evidence(first)
+        body = evidence(first, unavailable=True)
         second = self.assert_ok(await self.resume(*body), "needs_evidence")
         self.assertEqual(second["step"], 2)
         self.assertEqual(second["expires_at_ms"], first["expires_at_ms"])
@@ -216,10 +240,10 @@ class OutlineReviewApiTests(unittest.IsolatedAsyncioTestCase):
         await self.client.delete(PAGE)
         await self.restart()
         await self.generate()
-        for action, status in [("keep", "unchanged"), ("defer", "inconclusive"), ("invalid", "inconclusive")]:
+        for action in ("keep", "defer", "invalid"):
             self.provider.actions = [action]
             meta, parts = evidence(await self.pause(action), "reply-" + action, unavailable=True)
-            result = self.assert_ok(await self.resume(meta, parts), status)
+            result = self.assert_ok(await self.resume(meta, parts), "inconclusive")
             self.assertFalse(result["proposals"])
             self.assertEqual(result["run"]["provider_attempts"], 1)
         self.assertEqual(len(self.provider.turns), 3)

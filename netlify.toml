@@ -4,6 +4,8 @@
 
 [build.environment]
   NODE_VERSION = "24"
+  # The public build and previews stay on the original Step 3 workflow.
+  VITE_OUTLINE_REVIEW_ENABLED = "false"
 
 # Set the production branch to main in Netlify's Git settings.
 # Set VITE_ROI_API_BASE_URL to the Render HTTPS origin in the Netlify UI.

@@ -1,15 +1,15 @@
 import type { PDFPageProxy, RenderTask } from "pdfjs-dist";
 import {
-  MAX_REVIEW_BYTES, MAX_REVIEW_PIXELS, outlineReviewContinueSchema, outlineReviewIdentity,
+  MAX_REVIEW_BYTES, MAX_REVIEW_LABELS, MAX_REVIEW_PIXELS, outlineReviewContinueSchema, outlineReviewIdentity,
   outlineReviewResponseSchema, reviewTileRequestsSchema,
 } from "@/integrations/roi/outlineReviewContracts";
 import type {
-  AvailableReviewTile, OutlineReviewContinue, OutlineReviewNeedsEvidence, OutlineReviewStart,
+  AvailableReviewTile, DimensionLabel, OutlineReviewContinue, OutlineReviewNeedsEvidence, OutlineReviewStart,
   ReviewTileRequest, UnavailableReviewTile,
 } from "@/types/outlineReview";
 import type { Box2D, PageContext } from "@/types/roi";
 import { getDocument, PDF_RENDER_VERSION, readPdfFile } from "./pdfSource";
-import { extractPdfReviewStrokes, type ReviewVectors } from "./pdfVectorSegments";
+import { extractPdfReviewStrokes, pdfDimensionLabel, type ReviewVectors } from "./pdfVectorSegments";
 import { boxToSource } from "./roiCoordinates";
 import { canvasPng, readBlobBytes, sha256 } from "./roiSource";
 
@@ -55,10 +55,44 @@ async function renderPng(page: PDFPageProxy, viewport: Viewport, frame: ReturnTy
   }
 }
 
-async function renderBatch(page: PDFPageProxy, viewport: Viewport, requests: ReviewTileRequest[], signal: AbortSignal): Promise<TileBatch> {
+/** Discard the entire text result on overflow. Truncation could hide a conflicting label. */
+async function dimensionLabels(page: PDFPageProxy, viewport: Viewport, requests: ReviewTileRequest[], signal: AbortSignal) {
+  const reader = page.streamTextContent().getReader();
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const labels = new Map(requests.filter(r => r.max_strokes).map(r => [r.tile_id, [] as DimensionLabel[]]));
+    let index = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return labels;
+      for (const item of (value as Awaited<ReturnType<PDFPageProxy["getTextContent"]>>).items) {
+        if (++index > 100_000) { cancel(); return new Map<string, DimensionLabel[]>(); }
+        if (!("str" in item)) continue;
+        for (const request of requests) {
+          const local = labels.get(request.tile_id);
+          if (!local) continue;
+          const label = pdfDimensionLabel(item, index, viewport.transform, request.source_bounds);
+          if (label) {
+            if (local.length === MAX_REVIEW_LABELS) labels.delete(request.tile_id);
+            else local.push(label);
+          }
+        }
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
+async function renderBatch(page: PDFPageProxy, viewport: Viewport, requests: ReviewTileRequest[], signal: AbortSignal,
+  includeLabels: boolean): Promise<TileBatch> {
   const evidence: TileBatch["evidence"] = [];
   const pngs = new Map<string, Blob>();
   let operators: ReturnType<PDFPageProxy["getOperatorList"]> | undefined;
+  let labels: Map<string, DimensionLabel[]> | undefined;
   let pixels = 0;
   // Reserve room for the continuation envelope and multipart headers, then count each tile's metadata.
   let bytes = 8192;
@@ -102,6 +136,11 @@ async function renderBatch(page: PDFPageProxy, viewport: Viewport, requests: Rev
     }
     const tile: AvailableReviewTile = { status: "available", tile_id, ...frame,
       png_bytes: png.size, png_sha256: hash, ...vectors };
+    if (includeLabels && vectors.vector_status === "complete") {
+      labels ??= await dimensionLabels(page, viewport, requests, signal).catch(() => new Map<string, DimensionLabel[]>());
+      signal.throwIfAborted();
+      if (labels.has(tile_id)) tile.labels = labels.get(tile_id);
+    }
     const size = png.size + new TextEncoder().encode(JSON.stringify(tile)).length;
     if (bytes + size > MAX_REVIEW_BYTES) {
       evidence.push(overLimit);
@@ -117,7 +156,7 @@ async function renderBatch(page: PDFPageProxy, viewport: Viewport, requests: Rev
 
 /** Local only. A failed or missing PDF leaves the server's pristine page PNG as the fallback. */
 export async function renderOutlineReviewTiles(source: PageContext, file: File | undefined, roi: Box2D,
-  tiles: ReviewTileRequest[], signal: AbortSignal): Promise<TileBatch> {
+  tiles: ReviewTileRequest[], signal: AbortSignal, version: OutlineReviewStart["schema_version"] = "outline-review-1"): Promise<TileBatch> {
   signal.throwIfAborted();
   const requests = reviewTileRequestsSchema.parse(tiles);
   const region = boxToSource(roi, { width: source.source_width, height: source.source_height });
@@ -162,7 +201,7 @@ export async function renderOutlineReviewTiles(source: PageContext, file: File |
     if (viewport.rotation !== source.render_rotation || Math.floor(viewport.width) !== source.source_width
       || Math.floor(viewport.height) !== source.source_height || viewport.viewBox.length !== source.pdf_view_box.length
       || viewport.viewBox.some((v, i) => v !== source.pdf_view_box[i])) return unavailable("unsupported");
-    return await Promise.race([renderBatch(page, viewport, requests, signal), cancelled]);
+    return await Promise.race([renderBatch(page, viewport, requests, signal, version === "outline-review-2"), cancelled]);
   } finally {
     signal.removeEventListener("abort", abort);
     await loading?.destroy();
@@ -173,7 +212,7 @@ export async function prepareReviewEvidence(source: PageContext, file: File | un
   pending: OutlineReviewNeedsEvidence, signal: AbortSignal) {
   const request = outlineReviewResponseSchema.parse(pending);
   const identity = await outlineReviewIdentity(start);
-  if (request.status !== "needs_evidence" || source.page_id !== identity.page_id
+  if (request.status !== "needs_evidence" || request.schema_version !== start.schema_version || source.page_id !== identity.page_id
     || source.source_image_hash !== identity.source_image_hash
     || Object.entries(identity).some(([key, value]) => request.identity[key] !== value)) {
     throw new Error("Review evidence request does not match the selected outline");
@@ -185,10 +224,11 @@ export async function prepareReviewEvidence(source: PageContext, file: File | un
     Math.min(remaining, 2_147_483_647));
   try {
     const active = AbortSignal.any([signal, timeout.signal]);
-    const { evidence, pngs } = await renderOutlineReviewTiles(source, file, start.outline.roi.box_2d, request.tiles, active);
+    const { evidence, pngs } = await renderOutlineReviewTiles(source, file, start.outline.roi.box_2d, request.tiles, active,
+      start.schema_version);
     active.throwIfAborted();
     if (Date.now() >= request.expires_at_ms) throw new Error("Review evidence request expired");
-    const metadata = outlineReviewContinueSchema.parse({ schema_version: "outline-review-1", request_id: crypto.randomUUID(),
+    const metadata = outlineReviewContinueSchema.parse({ schema_version: start.schema_version, request_id: crypto.randomUUID(),
       identity, step: request.step, continuation_id: request.continuation_id, evidence });
     return { metadata, pngs };
   } finally {

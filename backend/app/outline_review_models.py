@@ -1,10 +1,12 @@
-"""Public outline-review-1 messages. All geometry uses immutable source-page pixels.
+"""Versioned review messages. All geometry uses immutable source-page pixels.
 
 The start carries the original input, never client-supplied proposal geometry.
 Subsequent messages identify that input without repeating guidance or vectors.
 PNG bytes travel separately in multipart fields named by tile_id.
 """
 from hashlib import sha256
+from math import hypot
+from struct import pack
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, model_validator
@@ -20,26 +22,63 @@ MAX_CONTINUATION_BYTES = 12 * 1024 * 1024
 MAX_DECODED_PIXELS = 8_000_000
 MAX_TILE_SIDE = 1536
 MAX_STROKES = 4000
+MAX_LABELS = 64
 Count = Annotated[StrictInt, Field(ge=0)]
 EdgeIndex = Annotated[StrictInt, Field(ge=0, le=127)]
 TileSide = Annotated[StrictInt, Field(ge=1, le=MAX_TILE_SIDE)]
 PngBytes = Annotated[StrictInt, Field(ge=1, le=MAX_CONTINUATION_BYTES)]
 Affine = tuple[StrictFloat, StrictFloat, StrictFloat, StrictFloat, StrictFloat, StrictFloat]
+Distance = Annotated[StrictFloat, Field(gt=0, le=100_000_000)]
+
+
+class ReviewCalibration(VectorSegment):
+    """A separate known distance in the original viewport, confirmed by the designer."""
+    page_id: Identifier
+    source_image_hash: Sha256
+    roi_id: Identifier
+    roi_annotation_revision: Annotated[StrictInt, Field(ge=1)]
+    roi_revision: Count
+    unit: Literal["mm", "m"]
+    distance: Distance
+    tolerance_mm: Distance
+    confirmed_single_scale: StrictBool
+
+    @model_validator(mode="after")
+    def confirmed(self) -> Self:
+        if not self.confirmed_single_scale or hypot(self.start.x-self.end.x, self.start.y-self.end.y) < 1:
+            raise ValueError("invalid_review_calibration")
+        if self.tolerance_mm >= self.distance * (1000 if self.unit == "m" else 1):
+            raise ValueError("invalid_calibration_tolerance")
+        return self
+
+    def fingerprint(self) -> str:
+        # Match the browser's big-endian IEEE 754 encoding, including fractions.
+        # Identifiers are restricted to ASCII and cannot contain the delimiter.
+        scope = f"{self.page_id}|{self.source_image_hash}|{self.roi_id}|{self.roi_annotation_revision}|{self.roi_revision}|{self.unit}|"
+        values = (self.start.x, self.start.y, self.end.x, self.end.y, self.distance, self.tolerance_mm)
+        return sha256(scope.encode() + pack(">6d", *(value or 0 for value in values))).hexdigest()
 
 
 class ReviewMessage(Contract):
-    schema_version: Literal["outline-review-1"]
+    schema_version: Literal["outline-review-1", "outline-review-2"]
     request_id: Identifier
 
 
 class OutlineReviewStart(ReviewMessage):
     upload_id: Identifier
     outline: OutlineInput
+    calibration: ReviewCalibration | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def new_request(self) -> Self:
         if self.request_id == self.outline.request_id:
             raise ValueError("review_reuses_base_request")
+        if "calibration" in self.model_fields_set:
+            c, base = self.calibration, self.outline
+            if (self.schema_version != "outline-review-2" or c is None
+                    or (c.page_id, c.source_image_hash, c.roi_id, c.roi_annotation_revision, c.roi_revision)
+                    != (base.page_id, base.source_image_hash, base.roi.id, base.roi.revision, base.roi_revision)):
+                raise ValueError("stale_review_calibration")
         return self
 
 
@@ -55,20 +94,28 @@ class ReviewIdentity(Contract):
     geometry_revision: Count
     boundary_policy: BoundaryPolicy
     boundary_notes_hash: Sha256
+    calibration_hash: Sha256 | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @classmethod
     def from_start(cls, start: OutlineReviewStart) -> Self:
         base = start.outline
+        calibration = {}
+        if start.schema_version == "outline-review-2":
+            calibration["calibration_hash"] = (start.calibration.fingerprint() if start.calibration
+                                               else sha256(b"uncalibrated").hexdigest())
         return cls(
             review_id=start.request_id, base_request_id=base.request_id,
             page_id=base.page_id, upload_id=start.upload_id, source_image_hash=base.source_image_hash,
             roi_id=base.roi.id, roi_annotation_revision=base.roi.revision,
             roi_revision=base.roi_revision, geometry_revision=base.geometry_revision,
             boundary_policy=base.boundary_policy, boundary_notes_hash=sha256(base.boundary_notes.encode()).hexdigest(),
+            **calibration,
         )
 
     @model_validator(mode="after")
     def distinct_ids(self) -> Self:
+        if "calibration_hash" in self.model_fields_set and self.calibration_hash is None:
+            raise ValueError("invalid_calibration_hash")
         if self.review_id == self.base_request_id:
             raise ValueError("review_reuses_base_request")
         return self
@@ -79,6 +126,8 @@ class ReviewTransition(ReviewMessage):
 
     @model_validator(mode="after")
     def separate_request(self) -> Self:
+        if (self.schema_version == "outline-review-2") != bool(self.identity.calibration_hash):
+            raise ValueError("review_calibration_version_mismatch")
         if self.request_id == self.identity.base_request_id:
             raise ValueError("review_reuses_base_request")
         return self
@@ -134,6 +183,13 @@ class ReviewStroke(VectorSegment):
     end_clipped: StrictBool
 
 
+class DimensionLabel(VectorSegment):
+    """Numeric label and text baseline only. Never accept arbitrary PDF text."""
+    id: Annotated[str, Field(pattern=r"^pdf_text_[0-9]{1,6}$")]
+    value: Distance
+    unit: Literal["mm", "m", "unknown"]
+
+
 class ReviewTile(Contract):
     status: Literal["available"]
     tile_id: Identifier
@@ -146,6 +202,8 @@ class ReviewTile(Contract):
     png_bytes: PngBytes
     vector_status: Literal["complete", "truncated", "raster_only", "unavailable", "not_requested"]
     strokes: Annotated[list[ReviewStroke], Field(max_length=MAX_STROKES)]
+    labels: Annotated[list[DimensionLabel], Field(max_length=MAX_LABELS)] | None = Field(
+        default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def consistent_evidence(self) -> Self:
@@ -156,6 +214,14 @@ class ReviewTile(Contract):
         # The page viewport already accounts for PDF rotation. Map the fractional
         # source window onto the actual (rounded) pixel dimensions in both directions.
         box = self.source_bounds
+        if "labels" in self.model_fields_set:
+            if self.labels is None or self.vector_status != "complete":
+                raise ValueError("unexpected_dimension_labels")
+            ids = {label.id for label in self.labels}
+            if (len(ids) != len(self.labels) or ids.intersection(stroke.id for stroke in self.strokes)
+                    or any(not (box.left <= p.x <= box.right and box.top <= p.y <= box.bottom)
+                           for label in self.labels for p in (label.start, label.end))):
+                raise ValueError("invalid_dimension_labels")
         corners = [(box.left, box.top, 0, 0), (box.right, box.bottom, self.width, self.height)]
         for matrix, inverse in ((self.source_to_tile, False), (self.tile_to_source, True)):
             a, b, c, d, e, f = matrix
@@ -187,6 +253,8 @@ class OutlineReviewContinue(ReviewStep):
             raise ValueError("review_reuses_start_request")
         self.check_tiles([item.tile_id for item in self.evidence])
         tiles = [item for item in self.evidence if isinstance(item, ReviewTile)]
+        if self.schema_version != "outline-review-2" and any(tile.labels is not None for tile in tiles):
+            raise ValueError("unexpected_dimension_labels")
         if (sum(tile.png_bytes for tile in tiles) > MAX_CONTINUATION_BYTES
                 or sum(tile.width * tile.height for tile in tiles) > MAX_DECODED_PIXELS):
             raise ValueError("review_evidence_too_large")
@@ -194,7 +262,7 @@ class OutlineReviewContinue(ReviewStep):
 
     def check_request(self, pending: OutlineReviewNeedsEvidence) -> None:
         """Match metadata to the issued step before looking at any image parts."""
-        if (self.identity != pending.identity or self.step != pending.step
+        if (self.schema_version != pending.schema_version or self.identity != pending.identity or self.step != pending.step
                 or self.continuation_id != pending.continuation_id or self.request_id == pending.request_id):
             raise ValueError("review_step_mismatch")
         requests = {tile.tile_id: tile for tile in pending.tiles}
@@ -218,8 +286,22 @@ class ReviewSpan(Contract):
     end_edge: EdgeIndex
 
 
+JoinSupport = Literal["drawn", "raster", "inferred", "partial", "missing"]
+
+
+class ReviewPathSummary(Contract):
+    original: StrictBool
+    joins: tuple[JoinSupport, JoinSupport]
+    continuous_px: Annotated[StrictFloat, Field(ge=0)]
+    inferred_px: Annotated[StrictFloat, Field(ge=0)]
+    turns: Annotated[StrictInt, Field(ge=0, le=128)]
+    face: Literal["original", "connected", "interior", "exterior", "mixed"]
+    measurement: Literal["verified", "conflict", "unverified", "unavailable"]
+
+
 class ReviewIssue(ReviewSpan, IssueDecision):
-    pass
+    comparison: Annotated[list[ReviewPathSummary], Field(min_length=1, max_length=2)] | None = Field(
+        default=None, exclude_if=lambda v: v is None)
 
 
 class AreaDifference(Contract):
@@ -270,6 +352,11 @@ class OutlineReviewResult(ReviewTransition):
     @model_validator(mode="after")
     def consistent_result(self) -> Self:
         revised = self.status == "revised"
+        for issue in self.issues:
+            if "comparison" in issue.model_fields_set and (
+                    self.schema_version != "outline-review-2" or not issue.comparison
+                    or not issue.comparison[0].original or len(issue.comparison) == 2 and issue.comparison[1].original):
+                raise ValueError("invalid_path_comparison")
         if revised != bool(self.proposals) or revised != any(i.decision == "select" for i in self.issues):
             raise ValueError("review_status_mismatch")
         ids = {p.id for p in self.proposals}

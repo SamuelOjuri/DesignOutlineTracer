@@ -5,6 +5,9 @@ import { componentTagger } from "lovable-tagger";
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
+  // Playwright's two simultaneous ROI servers must not replace each other's optimized chunks.
+  cacheDir: process.env.PLAYWRIGHT_ROI_SERVER === "review" ? "node_modules/.vite/roi-review"
+    : process.env.PLAYWRIGHT_ROI_SERVER === "base" ? "node_modules/.vite/roi-base" : undefined,
   server: {
     host: "::",
     port: 8080,

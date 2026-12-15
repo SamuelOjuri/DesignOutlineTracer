@@ -52,6 +52,7 @@ class Section:
     reasons: tuple[str, ...]
     impact_px2: float
     witness_ids: tuple[str, ...]
+    context_edges: tuple[int, ...] = ()  # Read-only parent, never an additional decision.
 
     @property
     def span(self) -> ReviewSpan:
@@ -60,8 +61,9 @@ class Section:
     @property
     def explanation(self) -> str:
         descriptions = {
+            "unstable_anchors": "The adjoining sides do not establish two fixed corners. Check this stretch manually.",
             "dimension_conflict": "The dimension witness and fitted side follow different faces.",
-            "short_return": "Two short offsets interrupt the same side. Check whether both returns bound the roof.",
+            "short_return": "The trace changes wall face twice. Check both highlighted joins before using this outline.",
             "corner_gap": "A stroke stops before the corner. Check where the adjoining sides meet.",
             "unsupported": "The drawing provides weak support for this part of the perimeter.",
             "parallel_face": "More than one nearby face could account for this side.",
@@ -141,22 +143,92 @@ def _check_edge(a, b, strokes, radius, reasons):
     return max(offsets, default=0.)
 
 
-def _anchor_span(run, points, proposal):
-    """Include the adjoining edges unless that would remove the last anchor."""
+def reliable(edge):
+    return edge.source != "unsupported" and edge.support >= .55 and not edge.ambiguous
+
+
+def _risk_groups(marked, points, proposal):
+    """Merge risks when finding an outside anchor would cross into the next one.
+
+    The intervening edge supplies context only. Two independent, supported
+    risks can still use the same unchanged leg, e.g. opposite parallel walls.
+    """
+    groups = marked.copy()
+    for i, reasons in enumerate(marked):
+        left, right = i-1, (i+1) % len(points)
+        if (not reasons and marked[left] and marked[right]
+                and not (reliable(proposal.edges[left]) and reliable(proposal.edges[right]))):
+            groups[i] = {"context"}
+    yield from _runs(groups, points)
+
+
+def _partition(run, points, proposal, marked, impact):
+    """Assign risks once, before issuing IDs. Search outwards from both joins.
+
+    A reliable edge may still carry an audit warning (e.g. competing ink).
+    A change of face needs the legs on either side of its connector. Keep
+    paired connectors together even when a broader warning crosses zero.
+    """
     n = len(points)
-    if len(run) >= n - 1:
-        return run
-    before, after = (run[0] - 1) % n, (run[-1] + 1) % n
-    if len(run) == n - 2:
-        # Leave the stronger side alone, with an orientation-free tie-break.
-        def reliability(i):
-            edge = proposal.edges[i]
-            return (not edge.ambiguous, edge.support, g._distance(points[i], points[(i+1) % n]),
-                    sorted((points[i], points[(i+1) % n])))
-        if reliability(before) > reliability(after):
-            return (*run, after)
-        return (before, *run)
-    return (before, *run, after)
+    stable = [reliable(e) for e in proposal.edges]
+    risks = tuple(i for i in run if marked[i])
+
+    def extent(core):
+        if len(core) >= n - 2:
+            return None
+        left, right = (core[0] - 1) % n, (core[-1] + 1) % n
+        span = [left, *core, right]
+        while len(span) < n and not stable[span[0] - 1]:
+            span.insert(0, (span[0] - 1) % n)
+        while len(span) < n and not stable[(span[-1] + 1) % n]:
+            span.append((span[-1] + 1) % n)
+        if len(span) == n or any(marked[i] and i not in risks for i in span):
+            return None
+        return tuple(span)
+
+    if not any(stable):
+        yield run, risks, False
+        return
+    if len(run) <= 5 and (span := extent(run)):
+        yield span, risks, True
+        return
+
+    # A long wall group can include every edge on a roof. Start at each
+    # physical wall in turn, considering both endpoints rather than pinning
+    # the ends of a short connector. Prefer a complete recess to its parts.
+    remaining = set(risks)
+    choices = []
+    returns = list(_runs([{"step"} if "short_return" in m else set() for m in marked], points))
+    protected = {i for group in returns for i in group}
+    seeds = [group for group in returns if group[0] in remaining]
+    seeds.extend((i,) for i in risks if i not in protected)
+    connectors = {i for i in risks if "face_change" in marked[i] and i not in protected}
+    for core in seeds:
+        span = extent(core)
+        if span and len(span) == n - 1 and len(run) == n and sum(stable) == 1:
+            span = None  # A single unaffected wall cannot localise a circular warning.
+        if span and any(set(span) & set(group) and not set(group) <= set(span) for group in returns):
+            span = None
+        # A long neighbouring wall must not claim a connector as its final
+        # edge, pinning one of the two turns that establish a change of face.
+        if span and (span[0] in connectors or span[-1] in connectors):
+            span = None
+        path = tuple(points[i] for i in (*core, (core[-1] + 1) % n))
+        key = (len(core) == 1, core[0] not in connectors, span is None,
+               -round(fsum(impact[i] for i in core), 6),
+               min(path, path[::-1]))
+        choices.append((key, core, span))
+    for _, core, span in sorted(choices):
+        if not remaining.issuperset(core):
+            continue
+        if span is None or any(i in risks and i not in remaining for i in span):
+            continue
+        owned = tuple(i for i in span if i in remaining)
+        remaining.difference_update(owned)
+        yield span, owned, True
+    for _, core, _ in sorted(choices):
+        if remaining.issuperset(core):
+            yield core, core, False
 
 
 def audit_sections(scope: str, proposals: Sequence[OutlineProposal], bounds: Bounds, index: StrokeIndex,
@@ -199,26 +271,31 @@ def audit_sections(scope: str, proposals: Sequence[OutlineProposal], bounds: Bou
                     reasons.add("dimension_conflict")
             impact.append(lengths[i] * max(snap, separation, (1 - edge.support) * radius))
 
-        def section(kind, edges, reasons, score=0., disputed=None):
+        def section(kind, edges, reasons, score=0., disputed=None, context=()):
             vertices = (*edges, (edges[-1] + 1) % n)
             path = tuple(points[i] for i in vertices)
             key = tuple(sorted(tuple(sorted(pairs[i])) for i in disputed or edges))
             sid = corners[vertices[1]] if kind == "corner" else identifier(kind, scope, proposal.id, key)
             return Section(sid, proposal.id, kind, vertices, disputed or edges, path,
                            (corners[vertices[0]], corners[vertices[-1]]),
-                           tuple(sorted(reasons)), score, tuple(sorted({w for i in edges for w in witness_ids[i]})))
+                           tuple(sorted(reasons)), score, tuple(sorted({w for i in edges for w in witness_ids[i]})),
+                           context)
 
-        for run in _runs(marked, points):
-            reasons = set.union(*(marked[i] for i in run))
-            score = fsum(impact[i] for i in run)
-            issues.append(section("issue", _anchor_span(run, points, proposal), reasons, score, run))
+        for run in _risk_groups(marked, points, proposal):
+            for span, owned, editable in _partition(run, points, proposal, marked, impact):
+                reasons = set.union(*(marked[i] for i in owned))
+                if not editable:
+                    reasons.add("unstable_anchors")
+                score = fsum(impact[i] for i in owned)
+                issues.append(section("issue", span, reasons, score, owned, run))
         for i in range(n):
             singles.append(section("edge", (i,), marked[i]))
             singles.append(section("corner", ((i - 1) % n, i), marked[i - 1] | marked[i]))
 
     # Sort by the physical footprint rather than an edge number, proposal UUID,
     # starting vertex or the direction in which the outline was traced.
-    issues.sort(key=lambda item: (-("dimension_conflict" in item.reasons), -len(item.reasons),
+    issues.sort(key=lambda item: ("unstable_anchors" in item.reasons, -("dimension_conflict" in item.reasons),
+                                  -("short_return" in item.reasons), -len(item.reasons),
                                   -round(item.impact_px2, 6), min(item.path, item.path[::-1])))
     return tuple(issues + singles)
 
@@ -289,6 +366,32 @@ def _corroborated_gap(a, b, index, raster, witnessed, radius):
     return missing > 0
 
 
+def path_kind(original: Path, route: Path, inferred=()) -> str:
+    """Name the changed interpretation, ignoring shared context on both ends."""
+    if inferred:
+        return "inferred_join"
+    if route == original:
+        return "original"
+    while min(len(route), len(original)) > 2 and route[1] == original[1]:
+        original, route = original[1:], route[1:]
+    while min(len(route), len(original)) > 2 and route[-2] == original[-2]:
+        original, route = original[:-1], route[:-1]
+    if len(route) == 2:
+        return "continuous_side"
+    if len(route) >= len(original) + 4:
+        return "real_return"
+    for a, b in zip(route, route[1:]):
+        axis, normal, offset = g._line(a, b)
+        for p, q in zip(original, original[1:]):
+            if _dot(axis, g._line(p, q)[0]) < .995:
+                continue
+            lo, hi = (_dot(axis, x) for x in (a, b))
+            overlap = min(hi, _dot(axis, q)) - max(lo, _dot(axis, p))
+            if overlap > g.EPS and min(abs(_dot(normal, x)-offset) for x in (p, q)) > g.EPS:
+                return "parallel_face"
+    return "joined_corner"
+
+
 def follows_faces(original: Path, route: Path, nodes: set[Point], radius: float) -> bool:
     """Reject arbitrary graph detours, diagonal hatch and through-crossings alone.
 
@@ -307,20 +410,45 @@ def follows_faces(original: Path, route: Path, nodes: set[Point], radius: float)
     original_length = sum(map(g._distance, original, original[1:]))
     if sum(map(g._distance, route, route[1:])) > original_length + 4 * radius:
         return False
-    added = set(route[1:-1]) - set(original)
-    return not added or bool(added & nodes)
+    # A collinear split is harmless. Every changed turn, including both
+    # ends of a real return, needs a finite endpoint on an incident arm.
+    return all(p in nodes or p in original or abs(g._cross(a, p, b)) <= g.EPS*g._distance(a, b)
+               for a, p, b in zip(route, route[1:], route[2:]))
 
 
 def matches_witness(a: Point, b: Point, stroke: ReviewStroke, radius: float) -> bool:
     direction, normal, offset = g._line(a, b)
     p, q = segment(stroke)
-    return (abs(_dot(direction, g._line(p, q)[0])) > .999
+    return (not stroke.start_clipped and not stroke.end_clipped
+            and abs(_dot(direction, g._line(p, q)[0])) > .999
             and all(abs(_dot(normal, v) - offset) <= .5 for v in (p, q))
             and min(g._distance(v, w) for v in (p, q) for w in (a, b)) <= radius)
 
 
+def _unclipped(a, b, index):
+    return [(lo, hi, s.id) for lo, hi, s in _coverage(a, b, index)
+            if not s.start_clipped and not s.end_clipped]
+
+
+def _supported(a, b, index):
+    coverage = g._union_length([(lo, hi) for lo, hi, _ in _unclipped(a, b, index)])
+    return coverage >= g._distance(a, b) - g.EPS
+
+
+def _join_points(anchor, corner, endpoints, radius, index):
+    """Real endpoints on the adjacent wall arm, never projections."""
+    length = g._distance(anchor, corner)
+    direction = g._line(anchor, corner)[0]
+    aligned = (p for p in endpoints if p != anchor and p != corner and g._distance(p, corner) <= radius
+               and abs(g._cross(anchor, corner, p)) <= g.EPS * length
+               and _dot(g._line(anchor, p)[0], direction) > .999)
+    nearest = sorted(aligned, key=lambda p: (g._distance(p, corner), p))[:4]
+    return [p for p in nearest if _supported(anchor, p, index)]
+
+
 def inferred_routes(section: Section, index: StrokeIndex, witnesses: Sequence[ReviewStroke],
-                    targets, radius: float, source: g.SourceRaster | None):
+                    targets, radius: float, source: g.SourceRaster | None, *,
+                    rejected: list[str] | None = None):
     """Separate hypotheses from graph paths. Never bridge an uncorroborated gap."""
     path = section.path
     raster = None if source is None else (source.gray.load(), source.origin, *source.gray.size)
@@ -328,23 +456,56 @@ def inferred_routes(section: Section, index: StrokeIndex, witnesses: Sequence[Re
     def witnessed(a, b):
         return any(matches_witness(a, b, s, radius) for s in witnesses)
 
+    def reject(reason):
+        if rejected is not None:
+            rejected.append(reason)
+
     # A pair of returns hides a possible continuous side. Require supporting
     # ink on BOTH straight legs plus an independent witness or raster evidence.
     for i in range(len(path) - 5):
         a, b, _, _, c, d = path[i:i + 6]
+        if a == d:
+            continue
         axis, normal, offset = g._line(a, d)
         if (any(abs(_dot(normal, v) - offset) > .5 for v in (b, c))
                 or min(_dot(axis, g._line(p, q)[0]) for p, q in ((a, b), (c, d))) < .999
                 or _dot(axis, g._line(b, c)[0]) < .999):
             continue
-        if not all(measure_path(leg, index).continuous for leg in ((a, b), (c, d))):
+        if not _supported(a, b, index) or not _supported(c, d, index):
+            reject("unsupported_join")
             continue
         if _corroborated_gap(b, c, index, raster, witnessed(a, d), radius):
             yield path[:i + 1] + path[i + 5:], (i,)
+        elif not measure_path((b, c), index).continuous:
+            reject("unsupported_gap")
+
+    # A fragmented parallel side needs both real joins. Evidence for one
+    # interval cannot vouch for another break on the same side.
+    endpoints = {t.point for t in targets if t.kind == "endpoint" and not t.clipped}
+    for i in range(len(path)-3):
+        a, b, c, d = path[i:i+4]
+        axis = g._line(b, c)[0]
+        starts = _join_points(a, b, endpoints, radius, index)
+        ends = _join_points(d, c, endpoints, radius, index)
+        for p in starts:
+            for q in ends:
+                if p == q or _dot(axis, g._line(p, q)[0]) < .995:
+                    continue
+                ink = _unclipped(p, q, index)
+                length = g._distance(p, q)
+                if (not ink or min(lo for lo, _, _ in ink) > g.EPS
+                        or max(hi for _, hi, _ in ink) < length - g.EPS):
+                    continue
+                if _corroborated_gap(p, q, index, raster, witnessed(p, q), radius):
+                    yield path[:i+1] + (p, q) + path[i+3:], (i+1,)
+                elif not measure_path((p, q), index).continuous:
+                    reject("unsupported_gap")
 
     # For a missing corner, both incident strokes must point at the same
-    # intersection. Each actual extension needs its own aligned witness.
-    if not witnesses:
+    # intersection. Each extension needs its own witness or raster contrast.
+    if not witnesses and not raster:
+        if any(t.kind == "extension" and t.gap_px <= radius for t in targets):
+            reject("unsupported_extension")
         return
     extensions = [t for t in targets if t.kind == "extension" and not t.clipped and t.gap_px <= radius]
     for i, corner in enumerate(path[1:-1], 1):
@@ -357,9 +518,21 @@ def inferred_routes(section: Section, index: StrokeIndex, witnesses: Sequence[Re
             if any(_dot(g._line(*arm)[0], g._line(*old)[0]) < .995
                    for arm, old in zip(arms, ((a, corner), (corner, b)))):
                 continue
-            evidence = [measure_path(arm, index) for arm in arms]
-            inferred = tuple(j for j, e in enumerate(evidence) if not e.continuous)
-            if (inferred and all(e.support >= .8 and e.unsupported_px <= radius
-                                 and set(e.stroke_ids).intersection(target.stroke_ids) for e in evidence)
-                    and all(witnessed(*arms[j]) for j in inferred)):
-                yield path[:i] + (p,) + path[i + 1:], tuple(i - 1 + j for j in inferred)
+            inferred = []
+            for j, (u, v) in enumerate(arms):
+                ink = _unclipped(u, v, index)
+                length = g._distance(u, v)
+                coverage = g._union_length([(lo, hi) for lo, hi, _ in ink])
+                if (not ink or not any(sid in target.stroke_ids for _, _, sid in ink)
+                        or coverage < .8 * length
+                        or (j == 0 and min(lo for lo, _, _ in ink) > g.EPS)
+                        or (j == 1 and max(hi for _, hi, _ in ink) < length - g.EPS)
+                        or (length - coverage > g.EPS and not _corroborated_gap(
+                            u, v, index, raster, witnessed(u, v), radius))):
+                    reject("unsupported_extension")
+                    break
+                if length - coverage > g.EPS:
+                    inferred.append(i-1+j)
+            else:
+                if inferred:
+                    yield path[:i] + (p,) + path[i+1:], tuple(inferred)

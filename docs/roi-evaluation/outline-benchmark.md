@@ -4,6 +4,9 @@ Date: 2026-11-02. Status: **provisional**. All reference outlines are drafts
 (`awaiting_review`) until a roof-domain reviewer approves them. The decisions
 below may change after that review.
 
+For the three-arm evaluation, validation pack audit and pilot criteria, see
+the [Phase 6 benchmark](outline-review-benchmark.md).
+
 This benchmark measures "Generate outline" against reference polygons. It
 answers whether OpenCV and Shapely improve the feature. Live calls are made
 only on request, with an explicit cap. Scoring re-runs only the local geometry
@@ -25,8 +28,8 @@ environment adds only `shapely` (and `numpy`, which Shapely needs).
 The harness runs the app's own pipeline: `backend.app` outline prompt, parser
 and fitting, and the PDF.js vector extractor through
 [extract-pdf-vectors.ts](../../scripts/extract-pdf-vectors.ts) (`vite-node`).
-This guarantees it scores what users get. It is the only part of the reference
-tooling allowed to import `backend.app`. Pages are rendered with pdfium at the
+The outline benchmarks reuse the production pipeline in `backend.app`.
+Historical pages are rendered with pdfium at the
 app's PDF.js scale (2).
 
 ## Commands

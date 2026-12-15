@@ -67,7 +67,8 @@ class ProviderTests(unittest.TestCase):
     def test_reference_code_has_no_app_or_colab_imports(self):
         # The outline benchmark deliberately measures the app's own outline pipeline;
         # every other reference module stays independent of backend.app.
-        measures_app = {"outline_benchmark.py", "outline_side_aware.py"}
+        measures_app = {"outline_benchmark.py", "outline_side_aware.py", "outline_review_benchmark.py",
+                        "outline_review_capture.py", "outline_review_renderer.py"}
         for path in ROOT.glob("*.py"):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 modules = []

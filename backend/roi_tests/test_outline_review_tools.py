@@ -44,8 +44,9 @@ def tools_for(points=STEP, *, extra=(), **kwargs):
 
 
 def decide(view, route=None, **changes):
+    references = (route or view.comparison.routes[0]).required_evidence_ids
     decision = dict(issue_id=view.section.section_id, decision="keep", reason_code="visible_turn",
-                    explanation="The visible returns meet both sides.", evidence_ids=[view.view_id])
+                    explanation="The visible returns meet both sides.", evidence_ids=list(references))
     if route:
         decision.update(decision="select", candidate_id=route.candidate_id, reason_code="continuous_face",
                         explanation="The continuous face connects both adjoining sides.")
@@ -101,7 +102,7 @@ class ReviewToolsTests(unittest.TestCase):
             evidence=[dict(status="available", tile_id="local", source_bounds=bounds,
                            width=500, height=500, source_to_tile=transform, tile_to_source=transform,
                            png_sha256=sha256(png).hexdigest(), png_bytes=len(png), vector_status="complete",
-                           strokes=strokes(STEP + STEP[:1], FLAT[1:3]))])
+                           strokes=strokes(FLAT + FLAT[:1]))])
 
         def script(tools):
             view, = tools.initial_views()
@@ -147,7 +148,8 @@ class ReviewToolsTests(unittest.TestCase):
         for order in (rotated, rotated[::-1]):
             for shift in (0, 3, 5):
                 points = order[shift:] + order[:shift]
-                tools = tools_for(points, extra=((rotated[1], rotated[6]),))
+                visible = (rotated[0], rotated[1], rotated[6], rotated[7], rotated[0])
+                tools = OutlineReviewTools(*messages(proposal(points)), SIZE, strokes=strokes(visible))
                 view, = tools.initial_views()
                 ids.add(view.section.section_id)
                 route = view.comparison.routes[1]
@@ -158,16 +160,18 @@ class ReviewToolsTests(unittest.TestCase):
         self.assertEqual(len(ids), 1)
 
     def test_missing_return_can_be_added_using_only_issued_points(self):
-        tools = tools_for(FLAT, extra=(STEP[1:7],))
+        tools = OutlineReviewTools(*messages(proposal(FLAT)), SIZE, strokes=strokes(STEP + STEP[:1]))
         edge = next(s for s in tools.sections.values() if s.kind == "edge" and s.indices == (1, 2))
+        owner = tools.owner(edge)
         with self.assertRaisesRegex(ValueError, "unviewed"):
             tools.execute(batch(compare(edge)))
-        menu, view, snaps = tools.execute(batch(compare(edge), inspect(edge), dict(
+        menu, view, snaps = tools.execute(batch(compare(owner), inspect(edge), dict(
             operation="find_snap_targets", section_id=edge.section_id, kinds=["endpoint"])))
         self.assertEqual(menu, view.comparison)
+        self.assertEqual(view.section, owner)
         by_point = {t.point: t.point_id for t in snaps.targets}
-        a, b = edge.anchor_ids
-        ids = [a, *(by_point[p] for p in STEP[2:6]), b]
+        a, b = owner.anchor_ids
+        ids = [a, *(by_point[p] for p in STEP[1:7]), b]
         chain = dict(operation="preview_polyline", route=dict(section_id=edge.section_id, point_ids=ids))
         preview, = tools.execute(batch(chain))
         self.assertEqual(ring(preview.route.draft), STEP)
@@ -224,14 +228,14 @@ class ReviewToolsTests(unittest.TestCase):
         first, = tools.initial_views()
         other = next(s for s in tools.sections.values() if s.kind == "corner" and s.indices[1] == 2)
         second, = tools.execute(batch(inspect(other)))
-        invalid = tools.finish(finish(decide(first, first.comparison.routes[1]),
-                                      decide(second, first.comparison.routes[1])))
+        self.assertEqual(first.section, second.section)
+        self.assertNotEqual(first.view_id, second.view_id)
+        invalid = tools.finish(finish(decide(first, first.comparison.routes[1])))
         self.assertEqual(invalid.status, "inconclusive")
         self.assertFalse(invalid.proposals)
         for decision in ("keep", "defer"):
-            result = tools.finish(finish(decide(first, first.comparison.routes[1]), decide(second, decision=decision)))
-            self.assertEqual(result.reason_code, "conflicting_review_decisions")
-            self.assertFalse(result.proposals)
+            with self.assertRaisesRegex(ValueError, "duplicate_review_reference"):
+                finish(decide(first, first.comparison.routes[1]), decide(second, decision=decision))
 
     def test_truncation_raster_and_all_weak_edges_do_not_invent_nodes(self):
         limited = tools_for(extra=(FLAT[1:3],), truncated=True)
@@ -251,7 +255,7 @@ class ReviewToolsTests(unittest.TestCase):
             self.assertEqual(tools.finish(None).status, "inconclusive")
 
     def test_dimension_witness_corroborates_short_gap_but_does_not_supply_geometry(self):
-        ink = strokes(STEP + STEP[:1], ((300, 140), (300, 190)), ((300, 194), (300, 250)),
+        ink = strokes(STEP[:3], STEP[5:] + STEP[:1], ((300, 140), (300, 190)), ((300, 194), (300, 250)),
                       ((300, 85), (300, 99)))
         start, base = messages(proposal(STEP))
         tools = OutlineReviewTools(start, base, SIZE, strokes=ink)
@@ -269,7 +273,7 @@ class ReviewToolsTests(unittest.TestCase):
         ink[-1].start.x = ink[-1].end.x = 304
         tools = OutlineReviewTools(start, base, SIZE, strokes=ink, witnesses=[witness])
         self.assertIn("dimension_conflict", tools.issues[0].reasons)
-        self.assertEqual(len(tools.initial_views()[0].comparison.routes), 1)
+        self.assertFalse(any(r.draft for r in tools.initial_views()[0].comparison.routes[1:]))
 
     def test_obscured_corner_requires_an_independent_witness_on_the_extended_side(self):
         fitted = (FLAT[0], (300, 102), *FLAT[2:])
@@ -289,7 +293,7 @@ class ReviewToolsTests(unittest.TestCase):
         self.assertEqual(result.proposals[0].inferred_edges, [0])
 
     def test_long_visible_legs_cannot_corroborate_their_own_gap(self):
-        ink = strokes(STEP + STEP[:1], ((300, 140), (300, 190)), ((300, 194), (300, 250)))
+        ink = strokes(STEP[:3], STEP[5:] + STEP[:1], ((300, 140), (300, 190)), ((300, 194), (300, 250)))
         with Image.new("L", SIZE, 255) as gray:
             draw = ImageDraw.Draw(gray)
             draw.line((300, 100, 300, 190), fill=0)
@@ -318,12 +322,13 @@ class ReviewToolsTests(unittest.TestCase):
         for displacement in (4, 8):
             top = ((130, 100), (130, 100 - displacement), (270, 100 - displacement), (270, 100))
             bottom = ((130, 300), (130, 300 + displacement), (270, 300 + displacement), (270, 300))
-            tools = tools_for(FLAT, extra=(top, bottom))
+            ink = strokes((FLAT[0], *top, FLAT[1], FLAT[2], *bottom[::-1], FLAT[3], FLAT[0]))
+            tools = OutlineReviewTools(*messages(proposal(FLAT)), SIZE, strokes=ink)
             first, second = tools.initial_views()
             a, b = first.comparison.routes[1], second.comparison.routes[1]
             self.assertIsNone(a.rejection)
             self.assertIsNone(b.rejection)
-            single = tools.finish(finish(decide(first, a), decide(second)))
+            single = tools.finish(finish(decide(first, a), decide(second, decision="defer")))
             self.assertEqual(single.status, "revised")
             self.assertEqual(single.proposals[0].area_vs_fitted.added_px2, 140*displacement)
             both = tools.finish(finish(decide(first, a), decide(second, b)))
@@ -354,7 +359,8 @@ class ReviewToolsTests(unittest.TestCase):
         parallels = [((100, y), (300, y)) for y in (102, 104, 106, 108)]
         tools = tools_for(FLAT, extra=(*parallels, leader))
         view, = tools.initial_views()
-        self.assertTrue(view.comparison.truncated)
+        self.assertTrue(view.comparison.menu_limited)
+        self.assertFalse(view.comparison.truncated)
         self.assertEqual(len(view.comparison.routes), 4)
         for route in view.comparison.routes:
             self.assertNotIn(leader[1], route.edit.points)

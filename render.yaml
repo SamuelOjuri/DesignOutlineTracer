@@ -38,6 +38,17 @@ services:
         value: gemini-4-neon
       - key: ROI_THINKING_LEVEL
         value: low
+      # Leave the public service off. Use a separate restricted pilot after evaluation.
+      - key: ROI_OUTLINE_REVIEW_ENABLED
+        value: "false"
+      - key: ROI_OUTLINE_REVIEW_MAX_CALLS
+        value: "2"
+      - key: ROI_OUTLINE_REVIEW_MAX_TOTAL_ATTEMPTS
+        value: "3"
+      - key: ROI_OUTLINE_REVIEW_TIMEOUT_SECONDS
+        value: "90"
+      - key: ROI_MAX_PENDING_OUTLINE_REVIEWS
+        value: "4"
       - key: ROI_TIMEOUT_SECONDS
         value: "900"
       - key: ROI_PAGE_TTL_SECONDS

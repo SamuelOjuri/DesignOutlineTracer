@@ -301,6 +301,70 @@ availability. Restart the backend to load the new endpoint/prompts; restart or
 rebuild the frontend to load these changes. Do not reset budgets merely to retry
 a failed detection.
 
+## Optional review in Step 3
+
+Review is off by default. On a pilot build, **Generate outline** explains
+that extra close-ups of the selected region may go to the annotation model.
+The fitted **Original proposal** stays visible during review. A clean audit
+can skip the extra calls. A missing perimeter or a region that is too tight
+still requires manual work or a revised region.
+
+For an optional physical check, choose **Calibrate dimensions (optional)**
+and click the ends of a separate known distance in this roof area. Enter
+the distance and its units (mm or m), set the tolerance in millimetres and
+confirm that the area uses one scale. Use a different span from the one
+being checked. The paper scale estimate is only a guide. Calibration applies
+to this page and region revision and leaves drawing and export scales alone.
+Changing or clearing calibration invalidates the current comparison.
+
+The v2 reviewer checks native tick marks, paired extension lines and one
+numeric label in the same explicit units. A scan, an ambiguous label or
+missing units cannot confirm a distance. A conflicting measurement leaves
+the affected stretch unresolved. Directly drawn paths can still be checked
+without calibration. Older v1 results have no measurement comparison.
+
+Use **Stop review** to keep the original or **Discard proposal** to remove
+both previews. When the reviewer proposes a change, use **Zoom to issue**
+and switch between **Original** and **Reviewed** at the same zoom. Stripes
+show added area and cross-hatching shows removed area, before any cutouts.
+Check both joins on each disputed face. Compare the supported and inferred
+lengths, turn counts and measurement status with the drawing. Check unresolved
+spans and inferred edges against the source. Areas are in
+source pixels squared. Choose one complete proposal, select any existing
+outlines to replace, then choose **Use outline**. No review action approves
+or applies geometry. The latest generated-outline undo restores the prior
+drawing and review notes together. The notes stay in the page session.
+
+The browser reopens the retained PDF by content hash to render requested
+details. If the PDF is unavailable the server can use the original page
+image. A failure or timeout leaves the original for inspection. Changes to
+the page, roof, boundary policy, guidance or relevant geometry invalidate
+stale results. A call already in flight can still incur a charge.
+
+### Deployment and rollback
+
+Keep the [public API](../render.yaml) and [frontend](../netlify.toml)
+review flags off while the [paired benchmark](roi-evaluation/outline-review-benchmark.md)
+has open gates. Enable only on a deployment restricted to agreed pilot
+designers. These switches apply to the entire deployment and provide no
+per-user access control.
+
+1. Deploy a server that reads stored review operations before starting
+   any reviews. Keep the same durable storage and shared rolling budgets.
+   Set `ROI_OUTLINE_REVIEW_ENABLED=true` in the restricted API environment.
+   Live calls still require `ROI_ALLOW_LIVE` and a configured provider.
+2. Build the restricted client with `VITE_ROI_ENABLED=true`,
+   `VITE_OUTLINE_REVIEW_ENABLED=true` and the matching API URL. The
+   [server defaults](../backend/app/.env.example) allow two review attempts,
+   three attempts including generation, four pending reviews and 90 seconds
+   including tile preparation. The browser also stops after 90 seconds.
+   Review shares the session and daily allowance with openings and outlets.
+3. Monitor unresolved issues, genuine returns, approval and rebuild time,
+   cost and remaining allowance. To roll back, disable new starts on the
+   server, stop pending work and rebuild with the client flag off. Keep a
+   server that understands review records until they expire or are migrated.
+   Do not reset persisted budgets. The evaluation commands remain independent.
+
 ## Verification and remaining evaluation
 
 Offline tests cover crop transforms, stepped and rotated geometry, line fitting,
@@ -313,8 +377,10 @@ immutability. No real project email or live model call is required.
 
 ```powershell
 & ./backend/app/.venv/Scripts/python.exe -m unittest discover -s backend/roi_tests
+& ./backend/roi_reference/.venv/Scripts/python.exe -m unittest discover -s backend/roi_reference_tests
 npm test -- --maxWorkers=1
 npm run typecheck
+npm run lint
 npm run test:e2e:roi
 npm run test:e2e
 npm run build -- --outDir .vite/outline-build-check

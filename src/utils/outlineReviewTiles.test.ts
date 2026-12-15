@@ -2,7 +2,7 @@ import { webcrypto } from "node:crypto";
 import { OPS } from "pdfjs-dist";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  outlineReviewResponseSchema, outlineReviewStartSchema, parseOutlineReviewResponse,
+  outlineReviewIdentity, outlineReviewResponseSchema, outlineReviewStartSchema, parseOutlineReviewResponse,
 } from "@/integrations/roi/outlineReviewContracts";
 import { mockCanvasContext } from "@/test/canvas";
 import { syntheticPage } from "@/test/roi";
@@ -33,20 +33,43 @@ async function setup() {
     source_width: 1000, source_height: 1000, pdf_view_box: [0, 0, 500, 500] };
   const render = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }));
   const getOperatorList = vi.fn(async () => ({ fnArray: [], argsArray: [] }));
+  const streamTextContent = vi.fn();
   const getViewport = vi.fn(() => ({ width: 1000, height: 1000, rotation: 0, viewBox: source.pdf_view_box,
     transform: [2, 0, 0, -2, 0, 1000] }));
   const destroy = vi.fn();
-  const getPage = vi.fn(async () => ({ getViewport, render, getOperatorList }));
+  const getPage = vi.fn(async () => ({ getViewport, render, getOperatorList, streamTextContent }));
   pdf.getDocument.mockReturnValue({ promise: Promise.resolve({ getPage }), destroy });
   const start = outlineReviewStartSchema.parse(valid.start);
   const request = outlineReviewResponseSchema.parse({ ...valid.needs_evidence, expires_at_ms: Date.now() + 30000 });
   if (request.status !== "needs_evidence") throw new Error("Expected an evidence request");
   const controller = new AbortController();
   const prepare = (pending = request) => prepareReviewEvidence(source, file, start, pending, controller.signal);
-  return { source, file, start, request, prepare, render, getViewport, getOperatorList, destroy, controller };
+  return { source, file, start, request, prepare, render, getViewport, getOperatorList, streamTextContent, destroy, controller };
 }
 
 describe("review tile bridge", () => {
+  it("reads bounded numeric labels only from a complete v2 tile and drops overflow", async () => {
+    const { start, request, prepare, streamTextContent, getOperatorList } = await setup();
+    getOperatorList.mockResolvedValue({ fnArray: [OPS.constructPath, OPS.stroke],
+      argsArray: [[[OPS.moveTo, OPS.lineTo], [150, 400, 520, 400]], []] });
+    expect((await prepare()).metadata.evidence[0]).not.toHaveProperty("labels");
+    expect(streamTextContent).not.toHaveBeenCalled();
+    start.schema_version = request.schema_version = "outline-review-2";
+    request.identity = await outlineReviewIdentity(start);
+    const label = { str: "200 mm", transform: [10, 0, 0, 10, 145, 400], width: 10, dir: "ltr" };
+    const stream = (items: typeof label[]) => new ReadableStream({
+      start(controller) { controller.enqueue({ items }); controller.close(); },
+    });
+    streamTextContent.mockReturnValueOnce(stream([{ ...label, str: "private notes" }, label]))
+      .mockReturnValueOnce(stream(Array(65).fill(label)));
+    const batch = await prepare();
+    expect(batch.metadata.schema_version).toBe("outline-review-2");
+    expect(batch.metadata.evidence[0]).toMatchObject({ labels: [{ id: "pdf_text_2", unit: "mm", value: 200,
+      start: { x: 290, y: 200 }, end: { x: 310, y: 200 } }] });
+    expect(JSON.stringify(batch.metadata)).not.toContain("private notes");
+    expect((await prepare()).metadata.evidence[0]).not.toHaveProperty("labels");
+  });
+
   it("clips long strokes to the uploaded canvas when the PDF viewport has fractional dimensions", async () => {
     const { prepare, getViewport, getOperatorList } = await setup();
     getViewport.mockReturnValueOnce({ ...getViewport(), width: 1000.75 });

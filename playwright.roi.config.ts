@@ -12,7 +12,8 @@ const server = (port: number, review: boolean) => ({
   command: `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
   url: url(port),
   reuseExistingServer: false,
-  env: { VITE_ROI_ENABLED: "true", VITE_OUTLINE_REVIEW_ENABLED: String(review), VITE_ROI_API_BASE_URL: "http://127.0.0.1:4199" },
+  env: { PLAYWRIGHT_ROI_SERVER: review ? "review" : "base",
+    VITE_ROI_ENABLED: "true", VITE_OUTLINE_REVIEW_ENABLED: String(review), VITE_ROI_API_BASE_URL: "http://127.0.0.1:4199" },
 });
 const desktop = baseline.projects![0];
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { roiClient, RoiApiError } from "@/integrations/roi/client";
 import type { OutlineBoundaryPolicy, OutlineRequest, OutlineResponse, VectorSegment } from "@/types/outline";
-import type { OutlineReviewStart } from "@/types/outlineReview";
+import type { OutlineReviewStart, ReviewCalibration } from "@/types/outlineReview";
 import type { PageSession } from "@/types/roi";
 import { outlineResponseError, prepareOutlineApplication } from "@/utils/outlineSession";
 import { useOutlineReview } from "./useOutlineReview";
@@ -14,13 +14,14 @@ interface OutlineOptions {
   boundaryNotes?: string;
   enabled?: boolean;
   reviewFile?: File;
+  calibration?: ReviewCalibration;
 }
 interface Feedback { status: "uploading" | "generating" | "ready" | "error" | "cancelled"; error?: string }
 function contextKey(page: PageSession | null, options: OutlineOptions): string {
   const roi = page?.annotations.find(a => a.id === options.roiId);
   return JSON.stringify([options.enabled !== false, page?.source.page_id, page?.source.source_image_hash,
     page?.roi_revision, page?.geometry_revision, roi?.id, roi?.revision, roi?.review_status, roi?.validity,
-    options.boundaryPolicy, options.boundaryNotes ?? ""]);
+    options.boundaryPolicy, options.boundaryNotes ?? "", options.calibration]);
 }
 function vectorsForRegion(page: PageSession, box: readonly number[]): VectorSegment[] {
   const w = page.source.source_width, h = page.source.source_height;
@@ -98,7 +99,8 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
       if (error) throw new Error(error);
       update({ status: "ready" }, result);
       if (client.outlineReviewEnabled && result.proposals.length && (result.status === "complete" || result.status === "needs_review")) {
-        const start: OutlineReviewStart = { schema_version: "outline-review-1", request_id: crypto.randomUUID(),
+        const start: OutlineReviewStart = { schema_version: "outline-review-2", request_id: crypto.randomUUID(),
+          ...(chosen.calibration && { calibration: chosen.calibration }),
           upload_id: receipt.upload_id, outline: request };
         void begin({ start, original: result, file: chosen.reviewFile, currentPage: () => {
           const current = session.getActivePage();

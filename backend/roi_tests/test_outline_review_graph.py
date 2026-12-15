@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from backend.app import outline_review_graph as graph
+from backend.app.outline_review_geometry import Section, follows_faces, inferred_routes, path_kind
 from backend.app.outline_review_models import ReviewStroke
 
 
@@ -126,12 +127,133 @@ class ReviewGraphTests(unittest.TestCase):
     def test_work_limits_are_reported(self):
         path = ((10, 10), (90, 10))
         network = strokes(path) + [stroke(f"v{x}", (x, 5), (x, 15)) for x in range(15, 80, 3)]
-        self.assertFalse(graph.build_graph(network, path, 5).truncated)
-        for name in ("MAX_PAIRS", "MAX_INTERSECTIONS", "MAX_EXPANSIONS", "MAX_TARGETS", "MAX_STROKES"):
-            with self.subTest(name=name), patch.object(graph, name, 2):
-                self.assertTrue(graph.build_graph(network, path, 5).truncated)
+        complete = graph.build_graph(network, path, 5)
+        self.assertFalse(complete.truncated)
+        self.assertEqual(complete.limits, ())
+        self.assertEqual(complete.stats["connected_anchors"], 2)
+        self.assertEqual(complete.stats["finite_intersections"], len(network) - 1)
+        self.assertEqual(complete.stats["raw_paths"], 1)
+        self.assertGreater(complete.stats["expansions"], 2)
+        for counter in ("pairs", "intersections", "expansions", "targets", "strokes"):
+            with self.subTest(counter=counter), patch.object(graph, "MAX_" + counter.upper(), 2):
+                limited = graph.build_graph(network, path, 5)
+                self.assertTrue(limited.truncated)
+                self.assertIn("graph_" + counter, limited.limits)
+                if counter in ("pairs", "intersections", "expansions"):
+                    self.assertEqual(limited.stats[counter], 2)
+        detour = (path[0], (10, 12), (90, 12), path[-1])
+        with patch.object(graph, "MAX_ROUTES", 1):
+            limited = graph.build_graph(strokes((*path, *detour[::-1][1:])), path, 5)
+            self.assertEqual(limited.stats["raw_paths"], 1)
+            self.assertEqual(limited.limits, ("graph_routes",))
+
+    def test_graph_counts_explain_cropping_and_disconnected_anchors(self):
+        path = ((10, 10), (90, 10))
+        local = graph.build_graph([stroke("a", (10, 10), (50, 10), end_clipped=True),
+                                   stroke("b", (90, 10), (60, 10)),
+                                   stroke("c", (60, 10), (90, 10)),
+                                   stroke("d", (60, 50), (90, 50))], path, 5)
+        self.assertEqual(local.limits, ())
+        for key, count in dict(strokes_received=4, distinct_strokes=3, corridor_strokes=2,
+                               retained_strokes=2, clipped_ends=1, connected_anchors=1, raw_paths=0).items():
+            self.assertEqual(local.stats[key], count)
 
     def test_invalid_corridors_do_not_produce_geometry(self):
         for path, radius in (((), 1), (((0, 0), (0, 0)), 2), (((0, 0), (1, 1)), -1)):
             with self.assertRaisesRegex(ValueError, "invalid_review_corridor"):
                 graph.build_graph([], path, radius)
+
+    def test_crossing_alone_cannot_supply_a_corner_or_preview_chain(self):
+        path = ((10, 20), (90, 20), (90, 80))
+        horizontal = stroke("h", (10, 20), (100, 20))
+        through = stroke("v", (90, 10), (90, 80))
+        unrelated = stroke("x", (90, 20), (92, 22))
+        for source in ([horizontal, through], [horizontal, through, unrelated]):
+            local = graph.build_graph(source, path, 12)
+            self.assertFalse(local.supports_path(path))
+            self.assertNotIn(path, local.paths())
+            self.assertGreater(local.stats["through_turns_rejected"], 0)
+        t = stroke("t", (90, 20), (90, 80))
+        local = graph.build_graph([horizontal, t], path, 12)
+        self.assertTrue(local.supports_path(path))
+        self.assertIn(path, local.paths())
+
+    def test_dense_hatch_does_not_bury_a_genuine_step_or_spend_the_pair_cap(self):
+        path = ((10, 100), (210, 100))
+        step = (path[0], (45, 100), (45, 102), (161, 102), (161, 100), path[-1])
+        hatch = [stroke(f"h{i}", (i/4, 90), (i/4+20, 110)) for i in range(800)]
+        base = strokes(step) + [stroke("straight", *path)]
+        for order in (path, path[::-1]):
+            source = [*hatch, *base] if order == path else [*base, *hatch]
+            local = graph.build_graph(source, order, 6)
+            self.assertFalse(local.truncated)
+            self.assertEqual(set(local.paths()), {order, step if order == path else step[::-1]})
+            self.assertLess(local.stats["pairs"], 20)
+            self.assertGreater(local.stats["off_axis_strokes"], 700)
+            self.assertGreater(local.stats["faces"], 1)
+            self.assertEqual(local.stats["raw_paths"], 2)
+
+    def test_limited_route_search_reserves_separate_first_turns(self):
+        path = ((100, 100), (300, 100))
+        alternatives = [(path[0], (100, y), (300, y), path[-1]) for y in (102, 104, 106, 108)]
+        network = [stroke("base", *path), *[s for via in alternatives for s in strokes(via)]]
+        for order in (path, path[::-1]):
+            with patch.object(graph, "MAX_ROUTES", 3):
+                local = graph.build_graph(network, order, 10)
+                self.assertEqual(local.limits, ("graph_routes",))
+                self.assertEqual(len(local.paths()), 3)
+                self.assertIn(order, local.paths())
+                self.assertEqual(len({p[1] for p in local.paths()}), 3)
+                self.assertLessEqual(local.stats["expansions"], graph.MAX_EXPANSIONS)
+
+    def test_route_types_preserve_turns_and_distinguish_turning_from_changing_face(self):
+        direct = ((0, 0), (100, 0))
+        step = (direct[0], (20, 0), (20, 5), (80, 5), (80, 0), direct[-1])
+        side = ((0, 10), *direct, (100, 10))
+        shifted = (side[0], (0, 2), (100, 2), side[-1])
+        moved_corner = ((0, 0), (100, 0), (100, 100))
+        self.assertEqual(path_kind(step, step), "original")
+        self.assertEqual(path_kind(step, direct), "continuous_side")
+        self.assertEqual(path_kind(direct, step), "real_return")
+        self.assertEqual(path_kind(side, shifted), "parallel_face")
+        self.assertEqual(path_kind((direct[0], (98, 1), (100, 100)), moved_corner), "joined_corner")
+        self.assertEqual(path_kind(step, direct, (0,)), "inferred_join")
+        self.assertFalse(follows_faces(direct, step, {step[1]}, 10))
+        self.assertTrue(follows_faces(direct, step, set(step), 10))
+
+
+class InferredRouteTests(unittest.TestCase):
+    def infer(self, path, ink, witnesses=(), radius=5):
+        local = graph.build_graph(ink, path, 8)
+        section = Section("s", "roof", "issue", tuple(range(len(path))), (0,), path,
+                          ("a", "b"), (), 0., ())
+        rejected = []
+        routes = list(inferred_routes(section, graph.StrokeIndex(ink), witnesses, local.targets,
+                                      radius, None, rejected=rejected))
+        return routes, rejected
+
+    def test_interrupted_corner_needs_both_unclipped_arms_and_two_independent_witnesses(self):
+        path = ((10, 10), (99, 11), (100, 100))
+        ink = [stroke("top", path[0], (98, 10)), stroke("side", (100, 13), path[-1])]
+        witnesses = [stroke("a", (4, 10), (9, 10)), stroke("b", (100, 101), (100, 105))]
+        expected = ((path[0], (100, 10), path[-1]), (0, 1))
+        self.assertEqual(self.infer(path, ink, witnesses)[0], [expected])
+        for evidence in [[], witnesses[:1], witnesses[1:]]:
+            options, reasons = self.infer(path, ink, evidence)
+            self.assertFalse(options)
+            self.assertIn("unsupported_extension", reasons)
+        ink[0].start_clipped = True
+        self.assertFalse(self.infer(path, ink, witnesses)[0])
+
+    def test_fragmented_parallel_face_requires_verified_gap_and_both_joins(self):
+        path = ((10, 20), (10, 10), (100, 10), (100, 20))
+        face = ((10, 20), (10, 12), (100, 12), (100, 20))
+        ink = strokes(path) + [stroke("l", face[1], (34, 12)), stroke("r", (36, 12), face[2])]
+        witness = stroke("w", (5, 12), (9, 12))
+        self.assertEqual(self.infer(path, ink, [witness])[0], [(face, (1,))])
+        options, errors = self.infer(path, ink)
+        self.assertFalse(options)
+        self.assertIn("unsupported_gap", errors)
+        self.assertFalse(self.infer(path, ink[1:], [witness])[0])
+        ink[-1].start.x = 80
+        self.assertFalse(self.infer(path, ink, [witness])[0])

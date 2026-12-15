@@ -1,14 +1,27 @@
 import type { OutlineBoundaryPolicy, OutlineProposal, OutlineRequest, OutlineResponse, VectorSegment } from "./outline";
 
 interface ReviewMessage {
-  schema_version: "outline-review-1";
+  schema_version: "outline-review-1" | "outline-review-2";
   request_id: string;
+}
+
+export interface ReviewCalibration extends VectorSegment {
+  page_id: string;
+  source_image_hash: string;
+  roi_id: string;
+  roi_annotation_revision: number;
+  roi_revision: number;
+  unit: "mm" | "m";
+  distance: number;
+  tolerance_mm: number;
+  confirmed_single_scale: true;
 }
 
 /** The start request ID becomes the review ID. The server resolves the fitted outline. */
 export interface OutlineReviewStart extends ReviewMessage {
   upload_id: string;
   outline: OutlineRequest;
+  calibration?: ReviewCalibration;
 }
 
 export interface OutlineReviewIdentity {
@@ -23,6 +36,7 @@ export interface OutlineReviewIdentity {
   geometry_revision: number;
   boundary_policy: OutlineBoundaryPolicy;
   boundary_notes_hash: string;
+  calibration_hash?: string;
 }
 
 interface ReviewStep extends ReviewMessage {
@@ -60,6 +74,13 @@ export interface ReviewStroke extends VectorSegment {
   end_clipped: boolean;
 }
 
+/** The segment is the text baseline in source-page pixels. */
+export interface DimensionLabel extends VectorSegment {
+  id: string;
+  value: number;
+  unit: "mm" | "m" | "unknown";
+}
+
 export type ReviewTransform = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
 
 export interface AvailableReviewTile {
@@ -74,6 +95,7 @@ export interface AvailableReviewTile {
   png_bytes: number;
   vector_status: "complete" | "truncated" | "raster_only" | "unavailable" | "not_requested";
   strokes: ReviewStroke[];
+  labels?: DimensionLabel[];
 }
 
 export interface UnavailableReviewTile {
@@ -105,12 +127,24 @@ export interface ReviewSection {
   end_edge: number;
 }
 
+type JoinSupport = "drawn" | "raster" | "inferred" | "partial" | "missing";
+export interface ReviewPathSummary {
+  original: boolean;
+  joins: [JoinSupport, JoinSupport];
+  continuous_px: number;
+  inferred_px: number;
+  turns: number;
+  face: "original" | "connected" | "interior" | "exterior" | "mixed";
+  measurement: "verified" | "conflict" | "unverified" | "unavailable";
+}
+
 export interface ReviewIssue extends ReviewSection {
   issue_id: string;
   decision: "keep" | "select" | "defer";
   reason_code: string;
   explanation: string;
   evidence_ids: string[];
+  comparison?: ReviewPathSummary[];
 }
 
 export interface OutlineReviewResult extends ReviewMessage {

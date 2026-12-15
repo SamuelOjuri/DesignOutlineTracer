@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { OutlineReviewState } from "@/hooks/useOutlineReview";
-import type { OutlineReviewApplication, ReviewSourceBounds } from "@/types/outlineReview";
+import type { OutlineReviewApplication, ReviewIssue, ReviewSourceBounds } from "@/types/outlineReview";
 import type { PageSession } from "@/types/roi";
 import { additionalOmittedSections, reviewSectionBounds } from "@/utils/outlineComparison";
 import { currentOutlineReviews } from "@/utils/outlineReviewHistory";
@@ -22,6 +22,26 @@ const fallbackMessage = {
 
 function area(value: number) {
   return value > 0 && value < 0.1 ? "<0.1" : value.toLocaleString("en-GB", { maximumFractionDigits: 1 });
+}
+
+function BoundaryEvidence({ issue }: { issue: ReviewIssue }) {
+  if (!issue.comparison) return null;
+  const face = { original: "Fitted path", connected: "Connected path", interior: "Towards the roof interior",
+    exterior: "Towards the outside", mixed: "Changes face" };
+  return <details className="rounded border bg-muted/30 p-1.5">
+    <summary className="cursor-pointer font-medium">Boundary evidence</summary>
+    {issue.comparison.map(path => <div key={String(path.original)} className="mt-2 space-y-0.5">
+      <p className="font-medium">{path.original ? "Original" : issue.decision === "select" ? "Reviewed" : "Alternative"}
+        {" · "}{face[path.face]}</p>
+      <p>Start join {path.joins[0]} · End join {path.joins[1]}</p>
+      <p>{area(path.continuous_px)} px drawn · {area(path.inferred_px)} px inferred
+        {" · "}{path.turns} {path.turns === 1 ? "turn" : "turns"}</p>
+      <p>Measurement {path.measurement}</p>
+    </div>)}
+    {issue.evidence_ids.length > 0 && <p className="mt-2 text-muted-foreground">
+      Evidence IDs {issue.evidence_ids.join(", ")}
+    </p>}
+  </details>;
 }
 
 export function OutlineComparisonPanel({ review, select, stop, zoom }: OutlineReviewControls) {
@@ -79,10 +99,12 @@ export function OutlineComparisonPanel({ review, select, stop, zoom }: OutlineRe
       </div>
     </>}
     {result && <div className="max-h-64 space-y-2 overflow-y-auto text-xs [overflow-wrap:anywhere]">
+      {result.warnings.map((warning, i) => <p key={i} className="font-medium">{warning}</p>)}
       {result.issues.map((issue, index) => <div key={issue.issue_id} className="space-y-1 border-t pt-2">
         <p className="font-medium">{issue.decision === "defer" ? `Check ${index + 1} · Unresolved`
           : issue.decision === "select" ? "Proposed change" : "Original retained"}</p>
         <p>{issue.explanation}</p>
+        <BoundaryEvidence issue={issue} />
         {zoomButton(reviewSectionBounds(original.proposals, issue))}
       </div>)}
       {additionalOmittedSections(result).map((section, index) => <div key={index} className="space-y-1 border-t pt-2">

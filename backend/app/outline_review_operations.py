@@ -67,8 +67,9 @@ class _Run:
 
 
 class OutlineReviewOperations:
-    def __init__(self, service: RoiService):
+    def __init__(self, service: RoiService, *, recorder=None):
         self.service = service
+        self.recorder = recorder  # Supplied only by the private, in-memory evaluation harness.
         self._runs: dict[tuple[str, str], _Run] = {}
         self._image_slots = asyncio.Semaphore(service.settings.max_image_preparations)
 
@@ -153,6 +154,14 @@ class OutlineReviewOperations:
     async def start(self, owner: str, page_id: str, request: OutlineReviewStart) -> OutlineReviewResponse:
         identity = ReviewIdentity.from_start(request)
         session, page = self._context(owner, page_id, identity)
+        if request.calibration:
+            from .outline_geometry import _bounds
+            from .outline_review_dimensions import validate_calibration
+            try:
+                validate_calibration(request, _bounds(request.outline.roi.box_2d, page.context.source_width,
+                                                      page.context.source_height))
+            except ValueError:
+                raise RoiError("invalid_review_calibration", 422) from None
         service, settings = self.service, self.service.settings
         data = request.model_dump(mode="json")
         fingerprint = digest(data)
@@ -176,7 +185,7 @@ class OutlineReviewOperations:
         state = OutlineReviewRunState(
             request, base.response, page.image.original, page.image.png,
             expires_at_ms=int((service.wall_clock() + deadline - now) * 1000), max_calls=allowance,
-            max_response_bytes=settings.max_response_bytes,
+            max_response_bytes=settings.max_response_bytes, recorder=self.recorder,
         )
         run = _Run(state, now, deadline, allowance, rid)
         return await self._claim(session, page, rid, fingerprint, run, None, None, {})

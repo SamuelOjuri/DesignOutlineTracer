@@ -3,7 +3,7 @@
 Only drawing nodes and the two locked anchors join graph edges. Projection,
 clipping and extension observations are separate, even at sub-pixel gaps.
 """
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from heapq import heappop, heappush
 from itertools import pairwise
@@ -13,7 +13,7 @@ from typing import Literal, Sequence
 from shapely import STRtree, linestrings, prepare
 from shapely.geometry import LineString, Point as Location, box
 
-from .outline_geometry import EPS, MAX_POINTS, _cross
+from .outline_geometry import EPS, MAX_POINTS, _cross, _line
 from .outline_review_models import MAX_STROKES, ReviewStroke
 
 Point = tuple[float, float]
@@ -66,6 +66,19 @@ def _simplify(path: Path) -> Path:
     return tuple(result)
 
 
+def _turn_allowed(previous, node, following, ends):
+    """A T or a real endpoint can establish a turn. Two through-lines cannot.
+
+    An unrelated stroke ending at this crossing must not grant permission to
+    leave via an arm that has no endpoint there.
+    """
+    if previous is None:
+        return True
+    if abs(_cross(previous, node, following)) <= EPS * dist(previous, following):
+        return True
+    return previous in ends.get(node, ()) or following in ends.get(node, ())
+
+
 @dataclass(frozen=True)
 class StrokeGraph:
     targets: tuple[SnapTarget, ...]
@@ -73,6 +86,9 @@ class StrokeGraph:
     _anchors: tuple[Point, Point]
     _adjacent: dict[Point, set[Point]]
     _routes: tuple[Path, ...]
+    stats: dict[str, int]
+    limits: tuple[str, ...]
+    _ends: dict[Point, set[Point]]
 
     def paths(self) -> tuple[Path, ...]:
         return self._routes
@@ -86,6 +102,7 @@ class StrokeGraph:
         # Also reject a retrace through a split hidden by simplification or
         # tiny floating-point deviations in a rotated collinear chain.
         visited = {points[0]}
+        previous = None
         for a, b in pairwise(points):
             length = dist(a, b)
             current = a
@@ -96,42 +113,73 @@ class StrokeGraph:
                            and dist(current, p) <= remaining + EPS]
                 if not forward:
                     return False
-                current = min(forward, key=lambda p: dist(current, p))
+                following = min(forward, key=lambda p: dist(current, p))
+                if not _turn_allowed(previous, current, following, self._ends):
+                    return False
+                previous, current = current, following
                 if current in visited:
                     return False
                 visited.add(current)
         return True
 
 
-def _search(adjacent, start, end):
-    """Bounded best-first enumeration. Search canonically for either ring winding."""
+def _search(adjacent, start, end, stats, limits, ends, faces):
+    """Round-robin best-first walks on different faces, sharing both caps."""
     reverse = start > end
     if reverse:
         start, end = end, start
     if start not in adjacent or end not in adjacent:
-        return (), False
-    queue = [(dist(start, end), 0., (start,))]
+        return ()
+    active = deque([None])
+    queues = {None: [(dist(start, end), 0., (start,))]}
     routes = []
+    seen = set()
     expansions = 0
-    while queue:
+    while active:
+        branch = active.popleft()
+        queue = queues[branch]
         _, length, path = heappop(queue)
+        if queue:
+            active.append(branch)
+        else:
+            del queues[branch]
         last = path[-1]
         if last == end:
             candidate = _simplify(path)
+            if candidate in seen:
+                stats["duplicates"] += 1
+                continue
             if len(candidate) <= MAX_POINTS and LineString(candidate).is_simple:
+                seen.add(candidate)
                 routes.append(candidate[::-1] if reverse else candidate)
                 if len(routes) == MAX_ROUTES:
-                    return tuple(routes), bool(queue)
+                    if active:
+                        limits.add("graph_routes")
+                    return tuple(routes)
             continue
         for following in sorted(adjacent[last]):
             if following in path:
                 continue
+            previous = path[-2] if len(path) > 1 else None
+            if not _turn_allowed(previous, last, following, ends):
+                stats["through_turns_rejected"] += 1
+                continue
             if expansions >= MAX_EXPANSIONS:
-                return tuple(routes), True
+                limits.add("graph_expansions")
+                return tuple(routes)
             expansions += 1
+            stats["expansions"] = expansions
             total = length + dist(last, following)
-            heappush(queue, (total + dist(following, end), total, path + (following,)))
-    return tuple(routes), False
+            key = branch
+            # Keep each first turn onto a face in contention even where the
+            # lower-cost straight path shares most of its prefix.
+            if previous is None or abs(_cross(previous, last, following)) > EPS * dist(previous, following):
+                key = last, faces.get((last, following), following)
+            if key not in queues:
+                active.append(key)
+                queues[key] = []
+            heappush(queues[key], (total + dist(following, end), total, path + (following,)))
+    return tuple(routes)
 
 
 @dataclass(frozen=True)
@@ -140,6 +188,11 @@ class _Line:
     b: Point
     ids: tuple[str, ...]
     clipped: frozenset[Point]
+
+    def continues(self, anchor, axis):
+        """Replacing a corner leaves the other end of this arm fixed."""
+        return (_aligned(self.a, self.b, axis) >= .995
+                and abs(_cross(self.a, self.b, anchor)) <= .5 * dist(self.a, self.b))
 
     def projection(self, p):
         """Signed position along the stroke in pixels and the unbounded projection."""
@@ -167,6 +220,10 @@ def _deduplicate(strokes):
         yield _Line(a, b, tuple(sorted({s.id for s in group})), frozenset(clipped))
 
 
+def _aligned(a, b, axis):
+    return abs((b[0] - a[0])*axis[0] + (b[1] - a[1])*axis[1]) / dist(a, b)
+
+
 class _Window:
     def __init__(self, path, radius, lines):
         self.path = path
@@ -178,7 +235,10 @@ class _Window:
         self.endpoints = set()
         self.crossings = set()
         self.hints = {}
-        self.truncated = False
+        self.faces = {}
+        self.stats = dict(pairs=0, intersections=0, finite_intersections=0, expansions=0,
+                          through_turns_rejected=0, duplicates=0)
+        self.limits: set[str] = set()
         # Share arithmetic roundoff at coincident intersections. Prefer the exact
         # source coordinates of an anchor, then an original stroke endpoint.
         self.nodes = {}
@@ -199,7 +259,7 @@ class _Window:
             gap = min(gap, old_gap)
             sources.update(ids)
         elif len(self.hints) >= MAX_TARGETS:
-            self.truncated = True
+            self.limits.add("graph_hints")
             return
         else:
             sources = set(ids)
@@ -220,7 +280,7 @@ class _Window:
         # Continue joining anchors after exhausting the observation budget.
         # Dense hatching must not allocate a projection for every vertex/stroke.
         if len(self.hints) >= MAX_TARGETS:
-            self.truncated = True
+            self.limits.add("graph_hints")
             for p in (self.path[0], self.path[-1]):
                 t, q = line.projection(p)
                 if EPS < t < length - EPS and dist(p, q) <= EPS:
@@ -241,7 +301,14 @@ class _Window:
                 continue
             fraction = ((lo + hi) / 2 - s) / (t - s)
             q = tuple(x + (y - x) * fraction for x, y in zip(u, v))
-            gap = abs(_cross(a, b, q)) / dist(a, b)
+            signed_offset = _cross(a, b, q) / dist(a, b)
+            gap = abs(signed_offset)
+            if gap <= self.radius + EPS:
+                # Classify overlapping fragments by signed wall offset. This
+                # affects queue scheduling only, never joins disconnected ink.
+                key = tuple(sorted((a, b))), round(signed_offset if a < b else -signed_offset, 2)
+                if i not in self.faces or (lo-hi, gap, key) < self.faces[i]:
+                    self.faces[i] = lo-hi, gap, key
             if .5 <= gap <= self.radius + EPS:
                 self.hint(q, "parallel_face", gap, line.ids)
 
@@ -278,6 +345,7 @@ class _Window:
         if gap > EPS:
             self.hint(p, "extension", gap, first.ids + second.ids, clipped)
         elif not clipped:
+            self.stats["finite_intersections"] += 1
             # Keep the exact endpoint of a T-junction, including at large
             # page coordinates where the computed crossing can lose precision.
             p = next((q for q in (a, b, c, d) if dist(p, q) <= EPS), p)
@@ -288,30 +356,62 @@ class _Window:
                 self.crossings.add(node)
         return True
 
+    def _pairs(self, tree):
+        # Intersect finite ink first. A broad pairwise radius around the
+        # entire corridor floods the intersection cap with extrapolations.
+        seen = set()
+        for i, geometry in enumerate(tree.geometries):
+            for j in sorted(tree.query(geometry, predicate="dwithin", distance=2*EPS)):
+                if i < j:
+                    seen.add((i, j))
+                    yield i, j
+        # An extension can only help at an original corner, between strokes
+        # that already point along the two incident arms. A qualifying stroke
+        # must approach within the corner displacement plus one gap allowance.
+        for k in sorted(range(1, len(self.path)-1), key=self.path.__getitem__):
+            a, p, b = self.path[k-1:k+2]
+            nearby = sorted(tree.query(Location(p), predicate="dwithin", distance=2*self.radius + EPS))
+            # A stroke on a different offset cannot establish the fixed end
+            # of the arm. Do not spend the intersection budget extending it.
+            first, second = ([i for i in nearby if self.lines[i].continues(anchor, axis)]
+                             for anchor, axis in ((a, _line(a, p)[0]), (b, _line(p, b)[0])))
+            for i in first:
+                for j in second:
+                    pair = min(i, j), max(i, j)
+                    if i != j and pair not in seen:
+                        seen.add(pair)
+                        yield pair
+
     def split_intersections(self):
         if not self.lines:
             return
         tree = STRtree(linestrings([(line.a, line.b) for line in self.lines]))
-        pairs = hits = 0
-        for i, segment in enumerate(tree.geometries):
-            for j in sorted(tree.query(segment, predicate="dwithin", distance=2*self.radius + EPS)):
-                if j <= i:
-                    continue
-                if pairs >= MAX_PAIRS or hits >= MAX_INTERSECTIONS:
-                    self.truncated = True
-                    return
-                pairs += 1
-                hits += int(self.intersect(i, j))
+        for i, j in self._pairs(tree):
+            if self.stats["pairs"] >= MAX_PAIRS:
+                self.limits.add("graph_pairs")
+            if self.stats["intersections"] >= MAX_INTERSECTIONS:
+                self.limits.add("graph_intersections")
+            if "graph_pairs" in self.limits or "graph_intersections" in self.limits:
+                return
+            self.stats["pairs"] += 1
+            self.stats["intersections"] += int(self.intersect(i, j))
 
     def finish(self):
         corridor = self.source.buffer(self.radius + EPS, quad_segs=32)
         prepare(corridor)
         adjacent = defaultdict(set)
-        for line, nodes in zip(self.lines, self.splits):
+        ends = defaultdict(set)
+        faces = {}
+        for i, (line, nodes) in enumerate(zip(self.lines, self.splits)):
             for a, b in pairwise(sorted(nodes, key=lambda p: dist(line.a, p))):
                 if dist(a, b) > EPS and corridor.covers(LineString((a, b))):
                     adjacent[a].add(b)
                     adjacent[b].add(a)
+                    for p, q in ((a, b), (b, a)):
+                        if any(x not in line.clipped and dist(p, x) <= EPS for x in (line.a, line.b)):
+                            ends[p].add(q)
+                        if i in self.faces:
+                            faces[p, q] = self.faces[i][2]
         targets = []
         for kind, points in (("endpoint", self.endpoints), ("finite_crossing", self.crossings)):
             for p in points:
@@ -328,25 +428,50 @@ class _Window:
         anchors = self.path[0], self.path[-1]
         # An all-risk ring still has inspectable targets, but no stable
         # outside anchors. Only a smaller directed section can be routed.
-        routes, limited = _search(adjacent, *anchors) if anchors[0] != anchors[1] else ((), False)
-        return StrokeGraph(tuple(targets[:MAX_TARGETS]), self.truncated or limited or len(targets) > MAX_TARGETS,
-                           anchors, dict(adjacent), routes)
+        routes = _search(adjacent, *anchors, self.stats, self.limits, ends, faces) if anchors[0] != anchors[1] else ()
+        if len(targets) > MAX_TARGETS:
+            self.limits.add("graph_targets")
+        self.stats.update(connected_anchors=sum(p in adjacent for p in set(anchors)),
+                          nodes=len(adjacent), edges=sum(map(len, adjacent.values())) // 2,
+                          targets=len(targets), hints=len(self.hints), raw_paths=len(routes),
+                          faces=len({entry[2] for entry in self.faces.values()}))
+        return StrokeGraph(tuple(targets[:MAX_TARGETS]), bool(self.limits),
+                           anchors, dict(adjacent), routes, self.stats, tuple(sorted(self.limits)), ends)
 
 
-def build_graph(strokes: Sequence[ReviewStroke], path: Path, radius: float) -> StrokeGraph:
+def build_graph(strokes: Sequence[ReviewStroke], path: Path, radius: float, *,
+                travel_px: float | None = None) -> StrokeGraph:
     """Build a bounded local graph without moving an anchor or extending a stroke."""
     closed = len(path) >= 4 and path[0] == path[-1]
-    if (not isfinite(radius) or radius < 0 or not 2 <= len(path) <= MAX_POINTS + int(closed)
+    if (not isfinite(radius) or radius < 0
+            or (travel_px is not None and (not isfinite(travel_px) or travel_px < 0))
+            or not 2 <= len(path) <= MAX_POINTS + int(closed)
             or (path[0] == path[-1] and not closed) or any(not isfinite(v) for p in path for v in p)
             or any(dist(a, b) <= EPS for a, b in pairwise(path))):
         raise ValueError("invalid_review_corridor")
     lines = list(_deduplicate(strokes))
+    distinct = len(lines)
+    if travel_px is not None:
+        radius = min(radius, travel_px)
     if lines:
         tree = STRtree(linestrings([(line.a, line.b) for line in lines]))
         nearby = tree.query(LineString(path), predicate="dwithin", distance=radius + EPS)
         lines = [lines[i] for i in sorted(nearby)]
+    corridor_strokes = len(lines)
+    if len(lines) * (len(lines)-1) > 2 * MAX_PAIRS:
+        # Dense hatch crossings can consume the entire pair allowance before
+        # either join is reached. Filter by local wall directions, never by
+        # length: even sub-pixel transverse connectors are significant.
+        axes = [_line(a, b)[0] for a, b in pairwise(path)]
+        lines = [line for line in lines
+                 if any(not .1 <= _aligned(line.a, line.b, axis) <= .995 for axis in axes)]
     window = _Window(path, radius, lines[:MAX_STROKES])
-    window.truncated = len(lines) > MAX_STROKES
+    window.stats.update(strokes_received=len(strokes), distinct_strokes=distinct,
+                        corridor_strokes=corridor_strokes, off_axis_strokes=corridor_strokes-len(lines),
+                        retained_strokes=len(window.lines),
+                        clipped_ends=sum(len(line.clipped) for line in window.lines))
+    if len(lines) > MAX_STROKES:
+        window.limits.add("graph_strokes")
     for i, line in enumerate(window.lines):
         window.inspect(i, line)
     window.split_intersections()

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from .contracts import TASKS, ReferenceError
 from .evaluation import audit_manifest, check_fixtures, evaluate, load_manifest
 from .outline_benchmark import capture, capture_review_tiles, markdown, review_sheets, score
+from . import outline_review_benchmark
 from .runner import INPUT_VARIANTS, ROOT, read_bounded_json, run_reference
 
 
@@ -58,10 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     outline_tiles = commands.add_parser("outline-tiles", help="Render offline PDF.js source and review tiles in Chromium")
     outline_tiles.add_argument("--case", required=True, help="Outline manifest case ID")
     outline_tiles.add_argument("--tiles", type=Path, required=True, help="JSON array of review tile requests")
+    outline_review_benchmark.add_commands(commands)
     arguments = parser.parse_args(argv)
     logging.disable(logging.CRITICAL)
     try:
-        if arguments.command == "outline-review":
+        if arguments.command.startswith("outline-review-"):
+            result = outline_review_benchmark.run_command(arguments)
+        elif arguments.command == "outline-review":
             result = review_sheets(arguments.cases, output=arguments.output)
         elif arguments.command == "outline-tiles":
             result = capture_review_tiles(arguments.case, read_bounded_json(arguments.tiles))

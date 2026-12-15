@@ -1,9 +1,10 @@
 import { webcrypto } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import valid from "../../../tests/fixtures/outline-review-valid.json";
+import calibrationFixture from "../../../tests/fixtures/outline-review-calibration.json";
 import invalid from "../../../tests/fixtures/outline-review-invalid.json";
 import {
-  outlineReviewContinueSchema, outlineReviewResponseSchema, outlineReviewStartSchema, parseOutlineReviewResponse,
+  outlineReviewContinueSchema, outlineReviewIdentity, outlineReviewResponseSchema, outlineReviewStartSchema, parseOutlineReviewResponse,
 } from "./outlineReviewContracts";
 
 const schemas = {
@@ -78,5 +79,39 @@ describe("outline-review-1 shared wire fixtures", () => {
       ...valid.available, step: 2, request_id: "resume-2", continuation_id: request.continuation_id,
       evidence: [{ ...valid.available.evidence[0], vector_status: "raster_only", strokes: [] }],
     }).success).toBe(true);
+  });
+});
+
+describe("outline-review-2 dimension evidence", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const { calibration, calibration_hash, label } = calibrationFixture;
+  const start = { ...valid.start, schema_version: "outline-review-2", calibration };
+
+  it("matches the server fingerprint and rejects a stale or substituted calibration", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    const parsed = outlineReviewStartSchema.parse(start);
+    const identity = await outlineReviewIdentity(parsed);
+    expect(identity.calibration_hash).toBe(calibration_hash);
+    const pending = { ...valid.needs_evidence, schema_version: start.schema_version, identity };
+    await expect(parseOutlineReviewResponse(parsed, pending)).resolves.toEqual(pending);
+    parsed.calibration.distance += 1;
+    await expect(parseOutlineReviewResponse(parsed, pending)).rejects.toThrow("does not match");
+    expect(outlineReviewStartSchema.safeParse({ ...valid.start, calibration }).success).toBe(false);
+    for (const patch of [{ page_id: "other" }, { roi_revision: 3 }, { source_image_hash: "b".repeat(64) },
+      { roi_id: "wrong" }, { confirmed_single_scale: false }, { unit: "ft" }, { tolerance_mm: 0 }, { distance: NaN }]) {
+      expect(outlineReviewStartSchema.safeParse({ ...start, calibration: { ...calibration, ...patch } }).success).toBe(false);
+    }
+  });
+
+  it("accepts only bounded, unique numeric baselines in complete v2 tiles", () => {
+    const tile = { ...valid.available.evidence[0], labels: [label] };
+    const body = { ...valid.available, schema_version: start.schema_version,
+      identity: { ...valid.available.identity, calibration_hash }, evidence: [tile] };
+    expect(outlineReviewContinueSchema.parse(body)).toEqual(body);
+    expect(outlineReviewContinueSchema.safeParse({ ...valid.available, evidence: [tile] }).success).toBe(false);
+    for (const labels of [[label, label], [{ ...label, value: "2000" }], [{ ...label, text: "private" }],
+      [{ ...label, end: { x: 270, y: 120 } }], Array.from({ length: 65 }, (_, i) => ({ ...label, id: `pdf_text_${i}` }))]) {
+      expect(outlineReviewContinueSchema.safeParse({ ...body, evidence: [{ ...tile, labels }] }).success).toBe(false);
+    }
   });
 });

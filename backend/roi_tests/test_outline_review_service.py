@@ -14,13 +14,14 @@ from test_outline_review_splice import proposal, ring, strokes
 from test_outline_review_tools import FLAT, SCOPE, SIZE, STEP, messages
 
 
-def run_state(points=STEP, *, allowance=2, size=SIZE, ambiguous_edge=None):
+def run_state(points=STEP, *, allowance=2, size=SIZE, ambiguous_edge=None, recorder=None):
     start, base = messages(proposal(points))
     if ambiguous_edge is not None:
         base.proposals[0].edges[ambiguous_edge].ambiguous = True
     start.outline.boundary_notes = "Exclude the adjoining lower roof."
     return OutlineReviewRunState(start, base, image_bytes(size), image_bytes((80, 80)),
-                                 expires_at_ms=100000, max_calls=allowance, max_response_bytes=256 * 1024)
+                                 expires_at_ms=100000, max_calls=allowance, max_response_bytes=256 * 1024,
+                                 recorder=recorder)
 
 
 def reply(**turn):
@@ -28,9 +29,10 @@ def reply(**turn):
 
 
 def finish(view, decision, **extra):
+    route = next((p for p in view["paths"] if p["candidate_id"] == extra.get("candidate_id")), view["paths"][0])
     return reply(operation="finish_review", decisions=[dict(
         issue_id=view["section_id"], decision=decision, reason_code="check_face",
-        explanation="Check the line where the two faces meet.", evidence_ids=[view["view_id"]], **extra,
+        explanation="Check the line where the two faces meet.", evidence_ids=list(route["required_evidence_ids"]), **extra,
     )])
 
 
@@ -77,7 +79,7 @@ class ReviewControllerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(observation["boundary_notes"], state.start.outline.boundary_notes)
             view, = observation["views"]
             self.assertEqual(view["section_id"], observation["issues"][0]["issue_id"])
-            self.assertEqual(view["tile_status"], "complete")
+            self.assertEqual(view["tile_status"], "complete" if final_only else "raster_only")
             pristine, = [png for name, png in images if name.endswith("pristine")]
             labelled, = [png for name, png in images if name.endswith("labelled")]
             self.assertEqual(pristine, parts[view["section_id"]])
@@ -104,12 +106,12 @@ class ReviewControllerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(alternative["rejection"])
             return finish(view, "select", candidate_id=alternative["candidate_id"])
 
-        first = continuation(pending, strokes(STEP + STEP[:1]))
+        first = continuation(pending, [], "raster_only")
         parts = first[2]
         pending = await state.advance(*first, provider)
         self.assertEqual(pending.step, 2)
         self.assertEqual(pending.tiles[0].max_side_px, 1536)
-        second = continuation(pending, strokes(STEP + STEP[:1], FLAT[1:3]))
+        second = continuation(pending, strokes(FLAT + FLAT[:1]))
         parts = second[2]
         result = await state.advance(*second, provider)
         self.assertNotEqual(seen[0]["view_id"], seen[1]["view_id"])
@@ -119,6 +121,56 @@ class ReviewControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.proposals[0].area_vs_fitted.added_px2, 440.)
         self.assertEqual((result.run.provider_attempts, result.run.tool_actions), (2, 3))
         self.assertEqual((result.run.initial_views, result.run.additional_views), (1, 1))
+
+    async def test_script_cannot_remove_drawn_return_by_id_or_point_chain(self):
+        for preview in (False, True):
+            with self.subTest(preview=preview):
+                state = run_state()
+                pending = await self.start(state)
+
+                async def provider(observation, images, *, final_only):
+                    view, = observation["views"]
+                    if preview and not final_only:
+                        points = {tuple(t["point"]): t["point_id"] for t in view["targets"]}
+                        a, b = view["anchor_ids"]
+                        chain = [a, points[FLAT[1]], points[FLAT[2]], b]
+                        return reply(actions=[dict(operation="preview_polyline", route=dict(
+                            section_id=view["section_id"], point_ids=chain))])
+                    option = observation["tool_results"][0]["path"] if preview else view["paths"][1]
+                    self.assertEqual(option["rejection"], "supported_return")
+                    return finish(view, "select", candidate_id=option["candidate_id"])
+
+                ink = strokes(STEP + STEP[:1], FLAT[1:3])
+                result = await state.advance(*continuation(pending, ink), provider)
+                self.assertEqual((result.status, result.reason_code), ("inconclusive", "supported_return"))
+                self.assertEqual(result.issues[0].decision, "defer")
+                self.assertFalse(result.proposals)
+                self.assertEqual(ring(state.base.proposals[0]), STEP)
+
+    async def test_complete_closeup_cannot_certify_a_truncated_parent(self):
+        records = []
+        state = run_state(recorder=records.append)
+        pending = await self.start(state)
+        ink = strokes(FLAT[1:3])
+
+        async def provider(observation, images, *, final_only):
+            view, = observation["views"]
+            if not final_only:
+                corner = observation["proposals"][0]["corner_ids"][2]
+                return reply(actions=[inspect(dict(view, section_id=corner), context_px=10)])
+            self.assertEqual(view["tile_status"], "complete")
+            original, = view["paths"]
+            self.assertEqual(original["rejection"], "incomplete_coverage")
+            return finish(view, "keep")
+
+        zoom = await state.advance(*continuation(pending, ink, "truncated"), provider)
+        result = await state.advance(*continuation(zoom, ink), provider)
+        self.assertEqual(result.reason_code, "incomplete_coverage")
+        first, second = [event for event in records if event["event"] == "view"]
+        self.assertEqual((first["received_strokes"], first["local_strokes"]), (1, 0))
+        self.assertEqual((second["received_strokes"], second["local_strokes"]), (1, 1))
+        self.assertFalse(second["coverage_complete"])
+        self.assertEqual(second["issue_id"], first["issue_id"])
 
     async def test_preview_is_local_and_receives_a_final_only_turn(self):
         state = run_state()
@@ -137,7 +189,7 @@ class ReviewControllerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(max(enlarged.size), pending.tiles[0].max_side_px)
             return finish(view, "select", candidate_id=route["candidate_id"])
 
-        result = await state.advance(*continuation(pending, strokes(STEP + STEP[:1], FLAT[1:3])), provider)
+        result = await state.advance(*continuation(pending, strokes(FLAT + FLAT[:1])), provider)
         self.assertEqual((result.status, result.run.tool_actions), ("revised", 1))
 
     async def test_large_initial_window_uses_native_strokes_but_sharper_page_pixels(self):
@@ -169,19 +221,21 @@ class ReviewControllerTests(unittest.IsolatedAsyncioTestCase):
             side = proposal_menu["edge_ids"][1]
             if not final_only:
                 return reply(actions=[inspect(dict(proposal_id="roof", section_id=side), detail="source")])
-            edge, = [v for v in observation["views"] if v["section_id"] == side]
+            edge, = observation["views"]
+            self.assertEqual(edge["focus_id"], side)
+            self.assertEqual(edge["section_id"], proposal_menu["edge_owners"][1])
             route = next(p for p in edge["paths"] if not p["original"] and p["rejection"] is None)
-            return finish(edge, "select", candidate_id=route["candidate_id"])
+            return finish(dict(edge, section_id=side), "select", candidate_id=route["candidate_id"])
 
-        ink = strokes(FLAT + FLAT[:1], STEP[1:7])
+        ink = strokes(STEP + STEP[:1])
         result = await state.advance(*continuation(pending, ink), provider)
-        self.assertEqual(result.reason_code, "conflicting_review_decisions")
+        self.assertEqual(result.reason_code, "unknown_review_issue")
         self.assertEqual(result.status, "inconclusive")
         self.assertTrue(result.omitted_sections)
         self.assertFalse(result.proposals)
 
     async def test_original_raster_fallback_keep_and_defer(self):
-        for decision, expected in (("keep", "unchanged"), ("defer", "inconclusive")):
+        for decision in ("keep", "defer"):
             state = run_state(allowance=1)
             pending = await self.start(state)
 
@@ -195,8 +249,8 @@ class ReviewControllerTests(unittest.IsolatedAsyncioTestCase):
                 return finish(view, decision)
 
             result = await state.advance(*continuation(pending), provider)
-            self.assertEqual(result.status, expected)
-            self.assertEqual(result.issues[0].decision, decision)
+            self.assertEqual(result.status, "inconclusive")
+            self.assertEqual(result.issues[0].decision, "defer")
             self.assertFalse(result.proposals)
 
     async def test_clean_skip_and_exhausted_allowance_do_not_request_views(self):

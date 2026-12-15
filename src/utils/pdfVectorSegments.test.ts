@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { OPS } from "pdfjs-dist";
-import { extractPdfReviewStrokes, extractPdfVectorSegments } from "./pdfVectorSegments";
+import { extractPdfReviewStrokes, extractPdfVectorSegments, pdfDimensionLabel } from "./pdfVectorSegments";
 
 describe("PDF vector evidence", () => {
+  it("maps numeric baselines once through the same rotated viewport without carrying free text", () => {
+    const item = { str: "12.50 m", transform: [0, 12, -12, 0, 50, 30], width: 20, dir: "ltr" };
+    const local = (str: string, width = 20) => pdfDimensionLabel({ ...item, str, width }, 3, [0, 2, 2, 0, 20, 30],
+      { left: 80, top: 120, right: 120, bottom: 140 });
+    expect(local("12.50 m")).toEqual({ id: "pdf_text_3", start: { x: 80, y: 130 }, end: { x: 120, y: 130 },
+      value: 12.5, unit: "m" });
+    expect(local("2000 MM")).toMatchObject({ unit: "mm", value: 2000 });
+    expect(local("12")).toMatchObject({ unit: "unknown" });
+    for (const text of ["1250 private", "100 ± 5 mm", "scale 1:100", "12/20", "1,200 mm", "0", "-2", "1e12 m"]) {
+      expect(local(text)).toBeUndefined();
+    }
+    expect(local("12.50 m", 21)).toBeUndefined();
+  });
+
   it("applies page rotation/crop and nested PDF transforms exactly once", () => {
     const result = extractPdfVectorSegments({ fnArray: [OPS.save, OPS.transform, OPS.constructPath, OPS.stroke, OPS.restore,
       OPS.constructPath, OPS.stroke], argsArray: [[], [2, 0, 0, 2, 10, 20],

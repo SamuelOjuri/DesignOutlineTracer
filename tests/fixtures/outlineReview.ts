@@ -14,18 +14,28 @@ export const original = [reviewed[0], { x: 135, y: 120 }, { x: 135, y: 132 }, { 
   { x: 180, y: 112 }, { x: 220, y: 112 }, { x: 220, y: 120 }, ...reviewed.slice(1)];
 const neighbour = [{ x: 390, y: 40 }, { x: 510, y: 40 }, { x: 510, y: 100 }, { x: 390, y: 100 }];
 const edges = (ring: Point[]) => ring.map((_, index) => ({ index, support: 1, source: "vector" as const, ambiguous: false }));
-const schema_version = "outline-review-1";
+const schema_version = "outline-review-2";
 const upload_id = "outline-upload";
 const part = (request: Request) => new Response(new Uint8Array(request.postDataBuffer()!), {
   headers: { "content-type": request.headers()["content-type"] },
 }).formData();
 
-function identity({ outline, request_id }: OutlineReviewStart): OutlineReviewIdentity {
+function identity({ outline, request_id, calibration }: OutlineReviewStart): OutlineReviewIdentity {
+  const fingerprint = createHash("sha256");
+  if (calibration) {
+    const { start, end, distance, tolerance_mm, unit } = calibration;
+    fingerprint.update([outline.page_id, outline.source_image_hash, outline.roi.id, outline.roi.revision,
+      outline.roi_revision, unit, ""].join("|"));
+    const values = Buffer.alloc(48);
+    [start.x, start.y, end.x, end.y, distance, tolerance_mm].forEach((value, i) => values.writeDoubleBE(value, i * 8));
+    fingerprint.update(values);
+  } else fingerprint.update("uncalibrated");
   return {
     review_id: request_id, base_request_id: outline.request_id, page_id: outline.page_id, upload_id,
     source_image_hash: outline.source_image_hash, roi_id: outline.roi.id, roi_annotation_revision: outline.roi.revision,
     roi_revision: outline.roi_revision, geometry_revision: outline.geometry_revision, boundary_policy: outline.boundary_policy,
     boundary_notes_hash: createHash("sha256").update(outline.boundary_notes).digest("hex"),
+    calibration_hash: fingerprint.digest("hex"),
   };
 }
 
@@ -50,7 +60,13 @@ function decision(id: OutlineReviewIdentity, request_id: string, clean: boolean)
       warnings: [], inferred_edges: [0], area_vs_fitted: area, area_vs_proposed: area }],
     issues: clean ? [] : [
       { proposal_id, issue_id: "upper", decision: "select", start_edge: 1, end_edge: 5, reason_code: "continuous_face",
-        explanation: "A continuous line joins the upper corners.", evidence_ids: ["upper-2"] },
+        explanation: "A continuous line joins the upper corners.", evidence_ids: ["upper-2"],
+        comparison: [
+          { original: true, joins: ["drawn", "partial"], continuous_px: 150, inferred_px: 0, turns: 6,
+            face: "original", measurement: "unavailable" },
+          { original: false, joins: ["drawn", "drawn"], continuous_px: 196, inferred_px: 4, turns: 0,
+            face: "connected", measurement: "unavailable" },
+        ] },
       { proposal_id, issue_id: "return", decision: "defer", start_edge: 9, end_edge: 9, reason_code: "ambiguous",
         explanation: "Check which face encloses the return.", evidence_ids: [] },
     ],
@@ -108,6 +124,7 @@ export async function mockOutlineReviews(page: Page, holdDecision = false) {
       expect(start.outline).toEqual(outlines.at(-1));
       expect(start.upload_id).toBe(upload_id);
       api.starts.push(start);
+      expect(start.schema_version).toBe(schema_version);
       const id = identity(start);
       if (api.invalidIdentity) id.roi_revision++;
       return route.fulfill({ headers, json: start.outline.roi.box_2d[1] > 500

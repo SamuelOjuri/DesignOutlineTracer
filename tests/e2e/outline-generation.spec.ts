@@ -38,7 +38,7 @@ test("review detail maps real ink on a cropped, rotated second page and preserve
     const overlap = { ...first, tile_id: "overlap", max_side_px: 768,
       source_bounds: { left: 110.5, top: 170.75, right: 151.375, bottom: 279.25 } };
     const render = (pdfFile: File) => renderOutlineReviewTiles(source, pdfFile, [0, 0, 1000, 1000],
-      [first, overlap], new AbortController().signal);
+      [first, overlap], new AbortController().signal, "outline-review-2");
     const batch = await render(file);
     const repeated = await render(file);
     const wrong = await render(new File(["different"], file.name, { type: file.type }));
@@ -86,6 +86,9 @@ test("review detail maps real ink on a cropped, rotated second page and preserve
     expect(Math.max(png.width, png.height)).toBe([513, 768][i]);
   }
   const [first, overlap] = result.evidence;
+  expect(first.labels).toEqual([expect.objectContaining({ start: { x: 119, y: 179.5 }, unit: "mm", value: 250 })]);
+  expect(overlap.labels).toEqual(first.labels);
+  expect(JSON.stringify(result.evidence)).not.toContain("Private");
   expect(first.strokes).toHaveLength(3);
   expect(overlap.strokes).toEqual(first.strokes.slice(1));
   expect(overlap.strokes[0]).toMatchObject({ start: { x: 29, y: 200.5 }, end: { x: 279, y: 200.5 },
@@ -136,6 +139,34 @@ test.describe("Automatic outline review", { tag: "@outline-review" }, () => {
     await previous.click();
     await enterOutlineEditor(page, true);
   }
+
+  test("binds a separate confirmed distance to the review and invalidates stale comparisons", async ({ page }) => {
+    const api = await mockOutlineReviews(page);
+    await enterOutlineEditor(page);
+    await selectFirst(page);
+    await page.getByRole("button", { name: "Calibrate dimensions (optional)" }).click();
+    const canvas = page.getByLabel("Calibration drawing");
+    const bounds = (await canvas.boundingBox())!;
+    await canvas.click({ position: { x: bounds.width / 3, y: bounds.height / 3 } });
+    await canvas.click({ position: { x: bounds.width / 2, y: bounds.height / 3 } });
+    await page.getByLabel("Known distance").fill("500");
+    await page.getByLabel("Tolerance (mm)").fill("3");
+    const confirm = page.getByRole("button", { name: "Use calibration for review" });
+    await expect(confirm).toBeDisabled();
+    await page.getByLabel(/I confirm this distance/).check();
+    await confirm.click();
+    await generate(page).click();
+    await expect(page.getByRole("radio", { name: "Reviewed" })).toBeVisible();
+    expect(api.starts[0].calibration).toMatchObject({ distance: 500, unit: "mm", tolerance_mm: 3,
+      roi_id: api.starts[0].outline.roi.id, confirmed_single_scale: true });
+    expect(api.starts[0].outline).not.toHaveProperty("calibration");
+    await page.getByText("Boundary evidence", { exact: true }).click();
+    await expect(page.getByText("Start join drawn · End join drawn")).toBeVisible();
+    await expect(page.getByText(/196 px drawn · 4 px inferred/)).toBeVisible();
+    await page.getByRole("button", { name: "Clear calibration" }).click();
+    await expect(page.getByTestId("outline-proposal-overlay")).toHaveCount(0);
+    await expect(accepted(page)).toHaveCount(0);
+  });
 
   test("compares and zooms without editing, discards, replaces only the selected roof and undoes once", async ({ page }, testInfo) => {
     test.setTimeout(120_000);

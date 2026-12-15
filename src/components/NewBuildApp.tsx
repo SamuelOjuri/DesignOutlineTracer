@@ -23,7 +23,7 @@ import { useRoiSession } from "@/hooks/useRoiSession";
 import { useRoiDetection } from "@/hooks/useRoiDetection";
 import { useOutlineDetection } from "@/hooks/useOutlineDetection";
 import type { OutlineBoundaryPolicy } from "@/types/outline";
-import type { ReviewSourceBounds } from "@/types/outlineReview";
+import type { ReviewCalibration, ReviewSourceBounds } from "@/types/outlineReview";
 import { OutlineGenerationPanel } from "./newbuild/OutlineGenerationPanel";
 import { roiClient } from "@/integrations/roi/client";
 import { RoiReviewCanvas } from "./newbuild/RoiReviewCanvas";
@@ -95,10 +95,17 @@ export const NewBuildApp = () => {
   const [outlineFocus, setOutlineFocus] = useState<{ requestId: string; bounds: ReviewSourceBounds }>();
   const [paintGeneration, setPaintGeneration] = useState(0);
   const [roofPlanFiles, setRoofPlanFiles] = useState<Record<string, File>>({});
+  const [knownDistance, setKnownDistance] = useState<ReviewCalibration>();
+  const calibration = knownDistance && knownDistance.page_id === activePage?.source.page_id
+    && knownDistance.source_image_hash === activePage.source.source_image_hash
+    && knownDistance.roi_id === outlineRoiId && knownDistance.roi_revision === activePage.roi_revision
+    && knownDistance.roi_annotation_revision === acceptedRegions.find(r => r.id === outlineRoiId)?.revision
+    ? knownDistance : undefined;
   const outlineDetection = useOutlineDetection(session, {
     roiId: outlineRoiId, boundaryPolicy: outlinePolicy, boundaryNotes: outlineNotes,
     enabled: roiClient.enabled && currentStep === "paint",
     reviewFile: activePage ? roofPlanFiles[activePage.source.document_id] : undefined,
+    calibration,
   });
   // Any geometry commit changes geometry_revision, which cancels this request or discards its proposal.
   const outlineGeneration = outlineDetection.busy ? "running" as const
@@ -486,6 +493,7 @@ export const NewBuildApp = () => {
           regionLabels={regionLabels} outlinedIds={outlinedRoiIds}
           onRoiChange={setSelectedRoiId} policy={outlinePolicy} onPolicyChange={setOutlinePolicy}
           notes={outlineNotes} onNotesChange={setOutlineNotes} result={outlineDetection.result}
+          sourceCanvas={pdfCanvas} calibration={calibration} onCalibrationChange={setKnownDistance}
           reviewControls={roiClient.outlineReviewEnabled ? {
             review: outlineDetection.review, select: outlineDetection.select, stop: outlineDetection.stop,
             zoom: bounds => setOutlineFocus({ requestId: outlineDetection.result.request_id, bounds }),

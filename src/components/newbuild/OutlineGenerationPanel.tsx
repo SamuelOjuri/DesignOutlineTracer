@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { PageSession, RoiAnnotation } from "@/types/roi";
 import type { OutlineBoundaryPolicy, OutlineResponse } from "@/types/outline";
+import type { ReviewCalibration } from "@/types/outlineReview";
+import { OutlineCalibration } from "./OutlineCalibration";
 import { Loader2, WandSparkles, Undo2 } from "lucide-react";
 import { SERVICE_RESTART_MESSAGE, SERVICE_RESTART_RETRYING } from "@/integrations/roi/serviceRestart";
 import { AppliedOutlineReviews, OutlineComparisonPanel, type OutlineReviewControls } from "./OutlineComparisonPanel";
@@ -66,6 +68,9 @@ export interface OutlineGenerationPanelProps {
   onNotesChange: (notes: string) => void;
   result: OutlineResponse | null;
   reviewControls?: OutlineReviewControls;
+  calibration?: ReviewCalibration;
+  onCalibrationChange?: (value?: ReviewCalibration) => void;
+  sourceCanvas?: HTMLCanvasElement;
   busy: boolean;
   /** A request is waiting for the annotation service to finish restarting. */
   restarting?: boolean;
@@ -82,6 +87,7 @@ export interface OutlineGenerationPanelProps {
 export function OutlineGenerationPanel(props: OutlineGenerationPanelProps) {
   const { page, regions, regionLabels, outlinedIds, roiId, result, busy, feedback } = props;
   const targetLabel = roiId ? regionLabels[roiId] : null;
+  const target = regions.find(region => region.id === roiId);
   const [replacements, setReplacements] = useState<string[]>([]);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applied, setApplied] = useState<{ id: string; label: string } | null>(null);
@@ -139,6 +145,10 @@ export function OutlineGenerationPanel(props: OutlineGenerationPanelProps) {
             className="mt-1 w-full rounded-md border border-input bg-background p-2" />
         </label>
       </details>
+      {props.reviewControls && props.onCalibrationChange && props.sourceCanvas && target &&
+        <OutlineCalibration key={JSON.stringify([target.id, target.revision, page.roi_revision, page.source.source_image_hash])}
+          page={page} region={target} source={props.sourceCanvas} calibration={props.calibration}
+          onChange={props.onCalibrationChange} />}
       <p className="text-xs text-muted-foreground">Generation sends a detailed crop and a page overview to the annotation model.
         {props.reviewControls && " Review may send additional close-ups of this roof area."}</p>
       <div className="flex flex-wrap gap-2">
