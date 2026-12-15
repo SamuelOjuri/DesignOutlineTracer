@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { PageSession, RoiAnnotation } from "@/types/roi";
 import type { OutlineBoundaryPolicy, OutlineResponse } from "@/types/outline";
 import { Loader2, WandSparkles, Undo2 } from "lucide-react";
 import { SERVICE_RESTART_MESSAGE, SERVICE_RESTART_RETRYING } from "@/integrations/roi/serviceRestart";
+import { AppliedOutlineReviews, OutlineComparisonPanel, type OutlineReviewControls } from "./OutlineComparisonPanel";
 
 const restartMessage = `${SERVICE_RESTART_MESSAGE} Your drawing is unchanged; try again in a minute.`;
 const issueMessages: Record<string, string> = {
@@ -19,11 +20,13 @@ const issueMessages: Record<string, string> = {
   invalid_contract: "The service returned an incompatible outline. Check that the frontend and backend are updated.",
   call_budget_exceeded: "The annotation service's configured call limit has been reached. Manual tools remain available.",
   page_not_found: "The uploaded page has expired. Generate again to upload a fresh copy.",
+  review_context_mismatch: "The uploaded page or original proposal changed. Generate a new outline.",
   roi_too_tight: "The roof appears to extend beyond this region. Review the region before generating again.",
   unsupported_edges: "Some edges have little supporting linework. Review the orange dashed edges.",
   ambiguous_edges: "Some edges have more than one plausible position. Review the orange dashed edges.",
   ambiguous_parallel_edges: "Several nearby lines could define the boundary. Review the orange dashed edges against the selected boundary convention.",
   unsupported_boundary_segments: "Some edges have little supporting linework. Review the orange dashed edges.",
+  inferred_boundary_segments: "The drawing does not show the full boundary. Check the inferred sections marked with violet dashes.",
   fitting_rejected: "The initial shape was retained where fitting would change the geometry too much. Check the perimeter before using it.",
   local_fitting_limited: "Some edges at a corner were retained because fitting would move that corner too far. Review those orange dashed edges; other supported edges were fitted separately.",
   corner_steps_straightened: "A small step traced at a corner was squared off. Check that corner against the drawing.",
@@ -62,6 +65,7 @@ export interface OutlineGenerationPanelProps {
   notes: string;
   onNotesChange: (notes: string) => void;
   result: OutlineResponse | null;
+  reviewControls?: OutlineReviewControls;
   busy: boolean;
   /** A request is waiting for the annotation service to finish restarting. */
   restarting?: boolean;
@@ -84,7 +88,14 @@ export function OutlineGenerationPanel(props: OutlineGenerationPanelProps) {
   const remaining = regions.filter(region => !outlinedIds.has(region.id));
   const advanced = applied && roiId && roiId !== applied.id && !outlinedIds.has(roiId);
   const available = page.drawing.outlines.filter(outline => !outline.roi_id || outline.roi_id === roiId);
-  const warnings = [...new Set([...(result?.warnings ?? []), ...(result?.proposals.flatMap(proposal => proposal.warnings) ?? [])])];
+  const review = props.reviewControls?.review;
+  const reviewed = review?.selection === "reviewed";
+  const visible = reviewed ? review.result : result;
+  const warnings = [...new Set([...(visible?.warnings ?? []), ...(visible?.proposals.flatMap(p => p.warnings) ?? []),
+    ...(review?.result?.warnings ?? [])])];
+  const awaitingChoice = Boolean(review && !review.selection);
+  // Replacement consent and any application error belong to one proposal only.
+  useEffect(() => { setReplacements([]); setApplyError(null); }, [result?.request_id, review?.selection]);
   const usable = Boolean(result?.proposals.length && result.status !== "roi_too_tight" && result.status !== "no_outline");
   const generate = () => { setApplyError(null); setApplied(null); props.generate(); };
 
@@ -128,30 +139,33 @@ export function OutlineGenerationPanel(props: OutlineGenerationPanelProps) {
             className="mt-1 w-full rounded-md border border-input bg-background p-2" />
         </label>
       </details>
-      <p className="text-xs text-muted-foreground">Generation sends a detailed crop and a page overview to the annotation model.</p>
+      <p className="text-xs text-muted-foreground">Generation sends a detailed crop and a page overview to the annotation model.
+        {props.reviewControls && " Review may send additional close-ups of this roof area."}</p>
       <div className="flex flex-wrap gap-2">
-        <Button onClick={generate} disabled={busy || !roiId} className="flex-1">
+        <Button onClick={generate} disabled={busy || Boolean(review?.progress) || !roiId} className="flex-1">
           {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <WandSparkles className="mr-2 h-4 w-4" />}
           {busy ? "Generating outline..." : targetLabel ? `Generate ${targetLabel} outline` : "Generate outline"}
         </Button>
         {busy && <Button variant="outline" onClick={props.cancel}>Cancel</Button>}
       </div>
       <div aria-live="polite" className="text-sm">
-        {busy && props.restarting && <p>{SERVICE_RESTART_RETRYING}</p>}
+        {props.restarting && <p>{SERVICE_RESTART_RETRYING}</p>}
         {feedback?.status === "error" && <p role="alert" className="text-destructive">{describeIssue(feedback.error ?? "Outline generation failed.")}</p>}
         {feedback?.status === "cancelled" && <p>Generation cancelled. Your drawing is unchanged.</p>}
         {result?.status === "no_outline" && <p>No usable perimeter was found. Refine the boundary guidance or use the manual tools.</p>}
         {result?.status === "roi_too_tight" && <p>{issueMessages.roi_too_tight}</p>}
-        {usable && <p>{result!.proposals.length} suggested outline{result!.proposals.length === 1 ? "" : "s"}. Blue shows the proposal; orange dashed edges need review.</p>}
+        {usable && <p>{result!.proposals.length} suggested outline{result!.proposals.length === 1 ? "" : "s"}. Blue shows the proposal, and orange dashed edges need review.</p>}
         {applied && !result && <p>{applied.label} outline applied. {advanced
           ? `${targetLabel} is selected next.` : "Use the existing tools for any further adjustments."}</p>}
       </div>
+      {usable && review && <OutlineComparisonPanel {...props.reviewControls} />}
+      {props.reviewControls && !result && !busy && <AppliedOutlineReviews page={page} roiId={roiId} />}
       {warnings.length > 0 && <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
         {warnings.map(warning => <li key={warning}>{describeIssue(warning)}</li>)}
       </ul>}
       {result?.status === "roi_too_tight" && <Button variant="outline" onClick={props.onReviewRegion}>Review roof areas</Button>}
       {usable && <>
-        {available.length > 0 && <fieldset className="space-y-2 rounded-md border border-border p-2 text-sm">
+        {available.length > 0 && <fieldset disabled={awaitingChoice} className="space-y-2 rounded-md border border-border p-2 text-sm">
           <legend className="px-1 font-medium">Existing outlines to replace</legend>
           <p className="text-xs text-muted-foreground">Leave unchecked to add a new outline. Other outlines are preserved.</p>
           {available.map(outline => <label key={outline.id} className="flex items-start gap-2">
@@ -160,17 +174,17 @@ export function OutlineGenerationPanel(props: OutlineGenerationPanelProps) {
             <span>Outline {page.drawing.outlines.indexOf(outline) + 1}{outline.roi_id ? " (this roof area)" : " (manual)"}</span>
           </label>)}
         </fieldset>}
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={() => {
+        <div className={`flex flex-wrap gap-2 ${review ? "sticky bottom-0 z-10 border-t bg-card py-2" : ""}`}>
+          {applyError && <p role="alert" className="w-full text-sm text-destructive">{applyError}</p>}
+          <Button size={review ? "sm" : "default"} onClick={() => {
             const appliedTo = roiId && targetLabel ? { id: roiId, label: targetLabel } : null;
             const error = props.apply(replacements.filter(id => available.some(outline => outline.id === id)));
             setApplyError(error); setApplied(error ? null : appliedTo);
             if (!error) setReplacements([]);
-          }} disabled={busy}>Use outline</Button>
-          <Button variant="outline" onClick={() => { props.dismiss(); setApplyError(null); }}>Discard proposal</Button>
+          }} disabled={busy || awaitingChoice}>Use outline</Button>
+          <Button size={review ? "sm" : "default"} variant="outline" onClick={() => { props.dismiss(); setApplyError(null); }}>Discard proposal</Button>
         </div>
       </>}
-      {applyError && <p role="alert" className="text-sm text-destructive">{applyError}</p>}
     </>}
     {props.canUndo && <Button variant="outline" size="sm" onClick={() => { props.undo(); setApplied(null); setApplyError(null); }}>
       <Undo2 className="mr-2 h-4 w-4" />Undo generated outline

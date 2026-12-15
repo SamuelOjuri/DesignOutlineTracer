@@ -1,4 +1,5 @@
 import type { Point } from "./roof";
+import type { OutlineReviewRecord } from "./outlineReview";
 import type { Box2D, PageDrawing } from "./roi";
 
 export type OutlineBoundaryPolicy = "inner_parapet" | "roof_deck" | "outer_roof";
@@ -47,5 +48,6 @@ export interface OutlineResponse {
 }
 export interface OutlineUndo {
   drawing: PageDrawing;
+  outline_reviews?: OutlineReviewRecord[];
   applied_revision: number;
 }

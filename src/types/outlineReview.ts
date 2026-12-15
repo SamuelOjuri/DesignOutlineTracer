@@ -1,4 +1,4 @@
-import type { OutlineBoundaryPolicy, OutlineProposal, OutlineRequest, VectorSegment } from "./outline";
+import type { OutlineBoundaryPolicy, OutlineProposal, OutlineRequest, OutlineResponse, VectorSegment } from "./outline";
 
 interface ReviewMessage {
   schema_version: "outline-review-1";
@@ -133,3 +133,15 @@ export interface OutlineReviewResult extends ReviewMessage {
 }
 
 export type OutlineReviewResponse = OutlineReviewNeedsEvidence | OutlineReviewResult;
+
+/** The designer chooses one complete set of rings. The first pass keeps its own run metadata. */
+export interface OutlineReviewApplication {
+  result: OutlineReviewResult;
+  selection: "original" | "reviewed";
+}
+
+/** Page-session history only. Applied exteriors can differ from either proposal after cutouts. */
+export interface OutlineReviewRecord extends OutlineReviewApplication {
+  original: OutlineResponse;
+  applied: { outline_id: string; geometry_fingerprint: string }[];
+}

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { createPenetrationPlanPdf, createRedrawPlanPdf, createReviewTilePdf } from "../fixtures/roofPlan";
+import { mockOutlineReviews, original, reviewed } from "../fixtures/outlineReview";
 import type { OutlineRequest, OutlineResponse } from "../../src/types/outline";
 import type { AvailableReviewTile } from "../../src/types/outlineReview";
 import type { PageContext } from "../../src/types/roi";
@@ -92,6 +93,222 @@ test("review detail maps real ink on a cropped, rotated second page and preserve
   expect(overlap.strokes[1]).toMatchObject({ start: { x: 129.5, y: 200.5 }, end: { x: 129.5, y: 201.5 } });
 });
 
+async function enterOutlineEditor(page: Page, secondPage = false) {
+  if (!secondPage) await page.goto("/new-build");
+  await page.locator('input[type="file"]').setInputFiles(await createPenetrationPlanPdf());
+  await expect(page.getByText("1 / 2", { exact: true })).toBeVisible({ timeout: 30_000 });
+  if (secondPage) {
+    await page.getByRole("button", { name: "\u2192", exact: true }).click();
+    await expect(page.getByText("2 / 2", { exact: true })).toBeVisible({ timeout: 30_000 });
+  }
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  for (const [left, top, right, bottom] of [[0.08, 0.25, 0.5, 0.85], [0.62, 0.07, 0.88, 0.28]]) {
+    await page.getByRole("button", { name: "Manual region", exact: true }).click();
+    const bounds = (await page.getByTestId("roi-source-canvas").boundingBox())!;
+    await page.mouse.move(bounds.x + bounds.width * left, bounds.y + bounds.height * top);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width * right, bounds.y + bounds.height * bottom);
+    await page.mouse.up();
+    await page.getByLabel("Region label", { exact: true }).fill("roof_roi");
+    await page.getByRole("button", { name: "Apply correction", exact: true }).click();
+  }
+  await page.getByRole("button", { name: "Set Outlines", exact: true }).click();
+}
+
+test.describe("Automatic outline review", { tag: "@outline-review" }, () => {
+  const generate = (page: Page) => page.getByRole("button", { name: "Generate Roof area 1 outline", exact: true });
+  const apply = (page: Page) => page.getByRole("button", { name: "Use outline", exact: true });
+  const accepted = (page: Page) => page.getByTestId("accepted-outline-overlay").locator("[data-accepted-outline]");
+  const selectFirst = (page: Page) => page.getByLabel("Select roof area to outline").selectOption({ index: 0 });
+
+  async function applyNeighbour(page: Page) {
+    await page.getByRole("button", { name: "Generate Roof area 2 outline", exact: true }).click();
+    await expect(page.getByText("All four sides follow the drawing.")).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Reviewed" })).toHaveCount(0);
+    await apply(page).click();
+    await expect(accepted(page)).toHaveCount(1);
+    await expect(generate(page)).toBeVisible();
+  }
+
+  async function switchToSecondPage(page: Page) {
+    const previous = page.getByRole("button", { name: "Previous", exact: true });
+    await previous.click();
+    await previous.click();
+    await enterOutlineEditor(page, true);
+  }
+
+  test("compares and zooms without editing, discards, replaces only the selected roof and undoes once", async ({ page }, testInfo) => {
+    test.setTimeout(120_000);
+    const api = await mockOutlineReviews(page);
+    await enterOutlineEditor(page);
+    await applyNeighbour(page);
+    const roofs = accepted(page);
+    const neighbour = (await roofs.first().getAttribute("points"))!;
+    const first = page.getByRole("radio", { name: "Original", exact: true });
+    const second = page.getByRole("radio", { name: "Reviewed", exact: true });
+    const overlay = page.getByTestId("outline-proposal-overlay");
+    await generate(page).click();
+    await expect(second).toBeVisible();
+    expect(api.batches.map(batch => batch.step)).toEqual([1, 2]);
+    await expect(apply(page)).toBeDisabled();
+    await expect(overlay.locator("[data-outline-edge]")).toHaveCount(original.length);
+    await expect(page.getByText("Check which face encloses the return.")).toBeVisible();
+    await expect(overlay.locator('[data-review-span="defer"]')).toHaveCount(1);
+    for (const kind of ["added", "removed"]) await expect(overlay.locator(`[data-scope-difference="${kind}"]`)).toBeVisible();
+    const source = page.getByTestId("paint-source-canvas");
+    const fit = (await source.boundingBox())!;
+    await page.getByRole("button", { name: /Zoom to issue/i }).first().click();
+    await expect.poll(async () => (await source.boundingBox())!.width).toBeGreaterThan(fit.width);
+    const zoom = await source.boundingBox();
+    await second.check();
+    await expect(overlay.locator("[data-outline-edge]")).toHaveCount(reviewed.length);
+    await expect(overlay.locator('[data-review-span="inferred"]')).toHaveCount(1);
+    expect(await source.boundingBox()).toEqual(zoom);
+    const preview = testInfo.outputPath("compared-roof.png");
+    await page.screenshot({ path: preview });
+    await testInfo.attach("compared-roof", { path: preview, contentType: "image/png" });
+    await first.check();
+    await expect(overlay.locator("[data-outline-edge]")).toHaveCount(original.length);
+    expect(await source.boundingBox()).toEqual(zoom);
+    await expect(roofs).toHaveCount(1);
+    await apply(page).click();
+    await expect(roofs).toHaveCount(2);
+    await expect(page.getByText(/Applied original proposal/)).toBeVisible();
+    const originalPoints = (await roofs.nth(1).getAttribute("points"))!;
+    expect(originalPoints.split(" ")).toHaveLength(original.length);
+
+    await generate(page).click();
+    await second.check();
+    const replacements = page.getByRole("group", { name: "Existing outlines to replace" }).getByRole("checkbox");
+    await expect(replacements).toHaveCount(1);
+    await expect(replacements).not.toBeChecked();
+    await apply(page).click();
+    await expect(page.getByText(/overlaps an existing roof/)).toBeVisible();
+    await replacements.check();
+    await page.getByRole("button", { name: "Discard proposal" }).click();
+    await expect(overlay).toHaveCount(0);
+    await expect(roofs.nth(1)).toHaveAttribute("points", originalPoints);
+
+    await generate(page).click();
+    await second.check();
+    await expect(replacements).not.toBeChecked();
+    await replacements.check();
+    await apply(page).click();
+    await expect(overlay).toHaveCount(0);
+    await expect(roofs).toHaveCount(2);
+    await expect(roofs.first()).toHaveAttribute("points", neighbour);
+    await expect(page.getByText(/Applied reviewed proposal/)).toBeVisible();
+    expect((await roofs.nth(1).getAttribute("points"))!.split(" ").sort())
+      .toEqual(reviewed.map(p => `${p.x},${p.y}`).sort());
+    const undo = page.getByRole("button", { name: "Undo generated outline" });
+    await undo.click();
+    await expect(page.getByText(/Applied original proposal/)).toBeVisible();
+    await expect(roofs.nth(1)).toHaveAttribute("points", originalPoints);
+    await expect(roofs.first()).toHaveAttribute("points", neighbour);
+    await expect(undo).toHaveCount(0);
+    expect(api.starts).toHaveLength(4);
+  });
+
+  test("stops an in-flight review and preserves the original when a new review has the wrong identity", async ({ page }) => {
+    const api = await mockOutlineReviews(page, true);
+    await enterOutlineEditor(page);
+    await selectFirst(page);
+    await generate(page).click();
+    await expect.poll(() => api.batches.length).toBe(2);
+    const overlay = page.getByTestId("outline-proposal-overlay");
+    await expect(overlay.locator("[data-outline-edge]")).toHaveCount(original.length);
+    await expect(apply(page)).toBeDisabled();
+    await page.getByRole("button", { name: /Stop review/ }).click();
+    await expect.poll(() => api.cancellations).toEqual([api.starts[0].request_id]);
+    await api.release();
+    await expect(page.getByText(/Review stopped/)).toBeVisible();
+    await expect(apply(page)).toBeEnabled();
+    await page.getByText("Boundary guidance (optional)").click();
+    await page.getByLabel("Boundary guidance", { exact: true }).fill("Follow the upper face.");
+    await expect(overlay).toHaveCount(0);
+    api.invalidIdentity = true;
+    await generate(page).click();
+    await expect(page.getByText(/Review unavailable/)).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Reviewed" })).toHaveCount(0);
+    expect(api.batches).toHaveLength(2);
+    await apply(page).click();
+    await expect(accepted(page)).toHaveCount(1);
+    expect((await accepted(page).getAttribute("points"))!.split(" ")).toHaveLength(original.length);
+  });
+
+  test("a late decision cannot replace an edited roof or reappear after undo", async ({ page }) => {
+    const api = await mockOutlineReviews(page, true);
+    await enterOutlineEditor(page);
+    await applyNeighbour(page);
+    const roof = accepted(page);
+    const before = (await roof.getAttribute("points"))!;
+    await generate(page).click();
+    await expect.poll(() => api.batches.length).toBe(2);
+    await page.getByRole("button", { name: "Adjust", exact: true }).click();
+    const bounds = (await page.getByTestId("paint-source-canvas").boundingBox())!;
+    await page.mouse.move(bounds.x + 390 / 600 * bounds.width, bounds.y + 40 / 400 * bounds.height);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 410 / 600 * bounds.width, bounds.y + 60 / 400 * bounds.height, { steps: 4 });
+    await page.mouse.up();
+    await expect(roof).not.toHaveAttribute("points", before);
+    const edited = (await roof.getAttribute("points"))!;
+    await expect.poll(() => api.cancellations).toEqual([api.starts[1].request_id]);
+    await api.release();
+    await expect(page.getByTestId("outline-proposal-overlay")).toHaveCount(0);
+    await expect(roof).toHaveAttribute("points", edited);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(roof).toHaveAttribute("points", before);
+    await expect(apply(page)).toHaveCount(0);
+  });
+
+  test("a late decision from the first page cannot replace the second page's proposal", async ({ page }) => {
+    const api = await mockOutlineReviews(page, true);
+    await enterOutlineEditor(page);
+    await selectFirst(page);
+    await generate(page).click();
+    await expect.poll(() => api.batches.length).toBe(2);
+    await switchToSecondPage(page);
+    await expect.poll(() => api.cancellations).toEqual([api.starts[0].request_id]);
+    await page.getByRole("button", { name: "Generate Roof area 2 outline", exact: true }).click();
+    const reason = page.getByText("All four sides follow the drawing.");
+    await expect(reason).toBeVisible();
+    expect(api.starts[1].outline.page_id).not.toBe(api.starts[0].outline.page_id);
+    await api.release();
+    await expect(reason).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Reviewed" })).toHaveCount(0);
+    await apply(page).click();
+    await expect(accepted(page)).toHaveCount(1);
+    expect((await accepted(page).getAttribute("points"))!.split(" ")).toHaveLength(4);
+  });
+
+  test("changing page while encoding a requested tile cancels the review without sending it", async ({ page }) => {
+    const api = await mockOutlineReviews(page);
+    await enterOutlineEditor(page);
+    await selectFirst(page);
+    const encoding = await page.evaluateHandle(() => {
+      const gate = { paused: false, release: () => {} };
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function(callback, ...args) {
+        if (this.width !== 512) return toBlob.call(this, callback, ...args);
+        HTMLCanvasElement.prototype.toBlob = toBlob;
+        toBlob.call(this, png => { gate.paused = true; gate.release = () => callback(png); }, ...args);
+      };
+      return gate;
+    });
+    await generate(page).click();
+    await expect.poll(() => encoding.evaluate(gate => gate.paused)).toBe(true);
+    await switchToSecondPage(page);
+    await expect.poll(() => api.cancellations).toEqual([api.starts[0].request_id]);
+    await encoding.evaluate(gate => gate.release());
+    await expect(page.getByTestId("outline-proposal-overlay")).toHaveCount(0);
+    await expect(apply(page)).toHaveCount(0);
+    await applyNeighbour(page);
+    expect(api.starts[1].outline.page_id).not.toBe(api.starts[0].outline.page_id);
+    expect(api.batches).toHaveLength(0);
+    await expect(accepted(page)).toHaveCount(1);
+  });
+});
+
 test("generates a reviewable stepped outline, applies without filling its notch, and undoes atomically", async ({ page }, testInfo) => {
   const requests: OutlineRequest[] = [];
   const uploads: Buffer[] = [];
@@ -136,26 +353,7 @@ test("generates a reviewable stepped outline, applies without filling its notch,
     };
     return route.fulfill({ headers, json: response });
   });
-  await page.goto("/new-build");
-  await page.locator('input[type="file"]').setInputFiles(await createPenetrationPlanPdf());
-  await expect(page.getByText("1 / 2", { exact: true })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await page.getByRole("button", { name: "Manual region", exact: true }).click();
-  const bounds = (await page.getByTestId("roi-source-canvas").boundingBox())!;
-  await page.mouse.move(bounds.x + bounds.width * 0.08, bounds.y + bounds.height * 0.25);
-  await page.mouse.down();
-  await page.mouse.move(bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.85);
-  await page.mouse.up();
-  await page.getByLabel("Region label", { exact: true }).fill("roof_roi");
-  await page.getByRole("button", { name: "Apply correction", exact: true }).click();
-  await page.getByRole("button", { name: "Manual region", exact: true }).click();
-  await page.mouse.move(bounds.x + bounds.width * 0.62, bounds.y + bounds.height * 0.07);
-  await page.mouse.down();
-  await page.mouse.move(bounds.x + bounds.width * 0.88, bounds.y + bounds.height * 0.28);
-  await page.mouse.up();
-  await page.getByLabel("Region label", { exact: true }).fill("roof_roi");
-  await page.getByRole("button", { name: "Apply correction", exact: true }).click();
-  await page.getByRole("button", { name: "Set Outlines", exact: true }).click();
+  await enterOutlineEditor(page);
   const regionSelect = page.getByRole("combobox", { name: "Select roof area to outline", exact: true });
   await expect(regionSelect.getByRole("option")).toHaveText(["Roof area 1", "Roof area 2"]);
   const secondRoiId = await regionSelect.inputValue();

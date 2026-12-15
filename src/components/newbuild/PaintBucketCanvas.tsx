@@ -10,6 +10,8 @@ import { snapToVectors, type RedrawRegion, type VectorSnap } from "@/utils/polyl
 import { cutoutRectangle, subtractRectangles, type CutoutRectangle } from "@/utils/rectangleCutout";
 import { AnnotationOverlay } from "./AnnotationOverlay";
 import type { OutlineProposal } from "@/types/outline";
+import type { ReviewSourceBounds } from "@/types/outlineReview";
+import type { OutlineComparison } from "@/utils/outlineComparison";
 import { OutlineProposalOverlay } from "./OutlineProposalOverlay";
 import { AcceptedOutlineOverlay } from "./AcceptedOutlineOverlay";
 import { useSideFit } from "@/hooks/useSideFit";
@@ -59,6 +61,8 @@ interface PaintBucketCanvasProps {
   regionLabels?: Record<string, string>;
   outlineTargetId?: string | null;
   outlineProposals?: OutlineProposal[];
+  outlineComparison?: OutlineComparison;
+  outlineFocus?: ReviewSourceBounds;
   vectorSegments?: readonly VectorSegment[];
   /** Automatic outline work that committing a redraw would cancel ("running") or discard ("review"). */
   outlineGeneration?: "running" | "review" | null;
@@ -95,6 +99,8 @@ export const PaintBucketCanvas = ({
   regionLabels,
   outlineTargetId,
   outlineProposals = [],
+  outlineComparison,
+  outlineFocus,
   vectorSegments = [],
   outlineGeneration = null,
   unoutlinedRegions = [],
@@ -292,6 +298,23 @@ export const PaintBucketCanvas = ({
     preview.style.width = sizeW;
     preview.style.height = sizeH;
   }, [displayScale, pdfCanvas]);
+
+  // Consume each zoom request once, after the canvas has its new CSS size.
+  // Switching proposals then keeps exactly the same view of the source pixels.
+  const handledFocus = useRef<ReviewSourceBounds>();
+  useEffect(() => {
+    const viewport = containerRef.current, canvas = canvasRef.current;
+    if (!outlineFocus || handledFocus.current === outlineFocus || !viewport || !canvas) return;
+    const { left, right, top, bottom } = outlineFocus;
+    const scale = Math.max(fitScale, Math.min(MAX_ZOOM,
+      viewport.clientWidth * 0.75 / Math.max(1, right - left),
+      viewport.clientHeight * 0.75 / Math.max(1, bottom - top)));
+    if (scale !== displayScale) { setDisplayScale(scale); return; }
+    handledFocus.current = outlineFocus;
+    const page = canvas.getBoundingClientRect(), frame = viewport.getBoundingClientRect();
+    viewport.scrollLeft += page.left - frame.left + (left + right) * scale / 2 - frame.width / 2;
+    viewport.scrollTop += page.top - frame.top + (top + bottom) * scale / 2 - frame.height / 2;
+  }, [outlineFocus, displayScale, fitScale]);
 
   // Handle window resize
   useEffect(() => {
@@ -1511,7 +1534,8 @@ export const PaintBucketCanvas = ({
           </div>}
           {outlineProposals.length > 0 && <div className="absolute top-2 left-1/2 -translate-x-1/2 pointer-events-none"
             style={{ width: pdfCanvas.width * displayScale, height: pdfCanvas.height * displayScale }}>
-            <OutlineProposalOverlay proposals={outlineProposals} width={pdfCanvas.width} height={pdfCanvas.height} />
+            <OutlineProposalOverlay proposals={outlineProposals} width={pdfCanvas.width} height={pdfCanvas.height}
+              comparison={outlineComparison} displayScale={displayScale} />
           </div>}
           {sideFit.active && <div className="absolute top-2 left-1/2 -translate-x-1/2"
             style={{ width: pdfCanvas.width * displayScale, height: pdfCanvas.height * displayScale }}>

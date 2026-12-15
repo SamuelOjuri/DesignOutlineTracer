@@ -1,5 +1,6 @@
 import type { DrawingScale, Outlet, Point } from "./roof";
 import type { OutlineUndo, VectorSegment } from "./outline";
+import type { OutlineReviewRecord } from "./outlineReview";
 
 export type Box2D = readonly [ymin: number, xmin: number, ymax: number, xmax: number];
 export type AnnotationKind = "roof_roi" | "penetration" | "rainwater_outlet";
@@ -124,6 +125,7 @@ export interface PageSession {
   runs: DetectionRun[];
   history: { id: string; index: number; before: RoiAnnotation | null; roi_revision: number; geometry_revision: number }[];
   drawing: PageDrawing;
+  outline_reviews?: OutlineReviewRecord[];
   outline_undo?: OutlineUndo;
   outlet_history?: { annotations: RoiAnnotation[]; outlets: PageOutlet[]; scope_signature: string }[];
   outlet_scope_revision?: number;

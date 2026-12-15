@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { roiClient, RoiApiError } from "@/integrations/roi/client";
 import type { OutlineBoundaryPolicy, OutlineRequest, OutlineResponse, VectorSegment } from "@/types/outline";
-import type { OutlineReviewNeedsEvidence, OutlineReviewStart } from "@/types/outlineReview";
+import type { OutlineReviewStart } from "@/types/outlineReview";
 import type { PageSession } from "@/types/roi";
-import { prepareReviewEvidence } from "@/utils/outlineReviewTiles";
 import { outlineResponseError, prepareOutlineApplication } from "@/utils/outlineSession";
+import { useOutlineReview } from "./useOutlineReview";
 import type { useRoiSession } from "./useRoiSession";
 import { useServiceRestarting } from "./useServiceRestarting";
 
@@ -14,10 +14,6 @@ interface OutlineOptions {
   boundaryNotes?: string;
   enabled?: boolean;
   reviewFile?: File;
-}
-interface ReviewBridge {
-  start: OutlineReviewStart;
-  prepareEvidence: (pending: OutlineReviewNeedsEvidence) => ReturnType<typeof prepareReviewEvidence>;
 }
 interface Feedback { status: "uploading" | "generating" | "ready" | "error" | "cancelled"; error?: string }
 function contextKey(page: PageSession | null, options: OutlineOptions): string {
@@ -38,13 +34,13 @@ function vectorsForRegion(page: PageSession, box: readonly number[]): VectorSegm
 }
 
 export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, options: OutlineOptions, client = roiClient) {
-  const [state, setState] = useState<{ key: string; feedback: Feedback | null; result: OutlineResponse | null; review?: ReviewBridge }>(
+  const [state, setState] = useState<{ key: string; feedback: Feedback | null; result: OutlineResponse | null }>(
     { key: "", feedback: null, result: null });
   const active = useRef<{ id: string; key: string; controller: AbortController } | null>(null);
-  const reviewController = useRef<AbortController | null>(null);
   const latestOptions = useRef(options);
   latestOptions.current = options;
   const key = contextKey(session.activePage, options);
+  const { review: pendingReview, begin, stop, reset, select } = useOutlineReview(key, client);
   const restarting = useServiceRestarting(client);
   useEffect(() => {
     const request = active.current;
@@ -52,23 +48,21 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
     // Do not resurrect a settled result or a cancelled spinner when returning to an old context.
     setState(previous => previous.key && previous.key !== key ? { key, feedback: null, result: null } : previous);
   }, [key]);
-  const stopReview = useCallback(() => {
-    reviewController.current?.abort();
-    reviewController.current = null;
-  }, []);
-  useEffect(() => stopReview, [key, stopReview]);
   useEffect(() => () => { active.current?.controller.abort(); active.current = null; }, []);
 
   const cancel = useCallback(() => {
-    if (reviewController.current) setState(previous => ({ ...previous, review: undefined }));
-    stopReview();
+    stop();
     const request = active.current;
     if (!request) return;
     request.controller.abort();
     active.current = null;
     setState(previous => ({ ...previous, feedback: { status: "cancelled" } }));
-  }, [stopReview]);
-  const dismiss = useCallback(() => { cancel(); setState({ key: "", feedback: null, result: null }); }, [cancel]);
+  }, [stop]);
+  const dismiss = useCallback(() => {
+    cancel();
+    reset();
+    setState({ key: "", feedback: null, result: null });
+  }, [cancel, reset]);
 
   const generate = async () => {
     const page = session.getActivePage();
@@ -76,7 +70,7 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
     const roi = page?.annotations.find(a => a.id === chosen.roiId && a.kind === "roof_roi"
       && a.review_status === "accepted" && a.validity === "current");
     if (!client.enabled || chosen.enabled === false || !page || !roi || active.current) return;
-    stopReview();
+    reset();
     const requestKey = contextKey(page, chosen);
     if ((chosen.boundaryNotes ?? "").length > 1000) {
       setState({ key: requestKey, result: null, feedback: { status: "error", error: "Boundary notes must be at most 1,000 characters." } });
@@ -102,24 +96,15 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
       const current = session.getActivePage();
       const error = current ? outlineResponseError(current, result) : "The selected page changed.";
       if (error) throw new Error(error);
+      update({ status: "ready" }, result);
       if (client.outlineReviewEnabled && result.proposals.length && (result.status === "complete" || result.status === "needs_review")) {
         const start: OutlineReviewStart = { schema_version: "outline-review-1", request_id: crypto.randomUUID(),
           upload_id: receipt.upload_id, outline: request };
-        reviewController.current = controller;
-        const prepareEvidence = async (pending: OutlineReviewNeedsEvidence) => {
-          const checkContext = () => {
-            controller.signal.throwIfAborted();
-            if (contextKey(session.getActivePage(), latestOptions.current) !== requestKey) {
-              throw new DOMException("Outline review context changed", "AbortError");
-            }
-          };
-          checkContext();
-          const batch = await prepareReviewEvidence(page.source, chosen.reviewFile, start, pending, controller.signal);
-          checkContext();
-          return batch;
-        };
-        setState({ key: requestKey, feedback: { status: "ready" }, result, review: { start, prepareEvidence } });
-      } else update({ status: "ready" }, result);
+        void begin({ start, original: result, file: chosen.reviewFile, currentPage: () => {
+          const current = session.getActivePage();
+          return contextKey(current, latestOptions.current) === requestKey ? current : null;
+        }, invalidate: () => update({ status: "error", error: "review_context_mismatch" }) });
+      }
     } catch (error) {
       if (!isCurrent()) return;
       update({ status: "error", error: error instanceof RoiApiError ? error.code
@@ -131,12 +116,20 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
 
   const result = state.key === key ? state.result : null;
   const feedback = state.key === key ? state.feedback : null;
+  const review = pendingReview?.original === result ? pendingReview : undefined;
+  const comparison = review?.result ? { original: result, result: review.result, selection: review.selection ?? "original" } : undefined;
+  const latest = useRef({ result, review });
+  latest.current = { result, review };
   const apply = (replacementIds: string[]): string | null => {
     const page = session.getActivePage();
-    if (!page || !result || options.enabled === false) return "Generate and review an outline first.";
-    const prepared = prepareOutlineApplication(page, result, replacementIds);
+    if (!page || !result || options.enabled === false || result !== latest.current.result || review !== latest.current.review
+      || contextKey(page, latestOptions.current) !== state.key) return "Generate and review an outline first.";
+    if (review?.progress) return "Finish or stop review before using an outline.";
+    if (review && !review.selection) return "Choose Original or Reviewed before using an outline.";
+    const prepared = prepareOutlineApplication(page, result, replacementIds, comparison);
     if (prepared.error) return prepared.error;
-    session.dispatch({ type: "apply_outline", page_id: page.source.page_id, result, replace_outline_ids: replacementIds });
+    session.dispatch({ type: "apply_outline", page_id: page.source.page_id, result, replace_outline_ids: replacementIds,
+      review: comparison });
     if (session.getActivePage()?.geometry_revision !== page.geometry_revision + 1) return "The drawing changed. Generate a new outline.";
     dismiss();
     return null;
@@ -148,6 +141,7 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
     dismiss();
   };
   const busy = feedback?.status === "uploading" || feedback?.status === "generating";
-  const review = state.key === key ? state.review : undefined;
-  return { generate, cancel, dismiss, result, review, feedback, busy, restarting: busy && restarting, apply, undo, canUndo };
+  const proposals = comparison?.selection === "reviewed" ? comparison.result.proposals : result?.proposals;
+  return { generate, cancel, dismiss, result, review, comparison, proposals, select, stop, feedback, busy,
+    restarting: (busy || Boolean(review?.progress)) && restarting, apply, undo, canUndo };
 }

@@ -4,7 +4,9 @@ import { validateBox } from "./roiCoordinates";
 import { penetrationAssociationWarnings } from "./penetrationAssociation";
 import { penetrationFootprint } from "./penetrationOpenings";
 import type { OutlineResponse } from "@/types/outline";
+import type { OutlineReviewApplication } from "@/types/outlineReview";
 import { cloneOutlineDrawing, prepareOutlineApplication } from "./outlineSession";
+import { captureOutlineReview } from "./outlineReviewHistory";
 import { outletAssociation, outletScopeSignature, sameOutletSymbol } from "./outletScope";
 import { DEFAULT_OUTLET_DIAMETER_M } from "./outletDefaults";
 import { footprintBox, penetrationBoundary, transformFootprint, validPenetrationRing } from "./penetrationGeometry";
@@ -24,7 +26,7 @@ export type RoiSessionAction =
   | { type: "activate"; source: RenderedPdfPage; scale: DrawingScale }
   | { type: "select"; page_id: string | null }
   | { type: "drawing"; page_id: string; drawing: PageDrawing }
-  | { type: "apply_outline"; page_id: string; result: OutlineResponse; replace_outline_ids: string[] }
+  | { type: "apply_outline"; page_id: string; result: OutlineResponse; replace_outline_ids: string[]; review?: OutlineReviewApplication }
   | { type: "undo_outline"; page_id: string }
   | { type: "add"; page_id: string; annotation: RoiAnnotation }
   | { type: "review"; page_id: string; id: string; patch: ReviewPatch }
@@ -219,17 +221,20 @@ export function roiSessionReducer(state: RoiSessionState, action: RoiSessionActi
 
   if (action.type === "apply_outline") {
     if (pageId !== state.active_page_id) return state;
-    const prepared = prepareOutlineApplication(page, action.result, action.replace_outline_ids);
-    if (!prepared.drawing || prepared.error) return state;
+    const prepared = prepareOutlineApplication(page, action.result, action.replace_outline_ids, action.review);
+    if (!prepared.drawing || !prepared.generated || prepared.error) return state;
     const revision = page.revision + 1;
+    const reviews = action.review ? [...(page.outline_reviews ?? []),
+      captureOutlineReview(action.result, action.review, prepared.generated)].slice(-100) : page.outline_reviews;
     return storePage(state, invalidateChildren({ ...page, drawing: prepared.drawing, revision,
-      geometry_revision: page.geometry_revision + 1,
-      outline_undo: { drawing: cloneOutlineDrawing(page.drawing), applied_revision: revision } }));
+      geometry_revision: page.geometry_revision + 1, outline_reviews: reviews,
+      outline_undo: { drawing: cloneOutlineDrawing(page.drawing), outline_reviews: page.outline_reviews, applied_revision: revision } }));
   }
   if (action.type === "undo_outline") {
     if (pageId !== state.active_page_id || !page.outline_undo || page.outline_undo.applied_revision !== page.revision) return state;
     return storePage(state, invalidateChildren({ ...page, drawing: cloneOutlineDrawing(page.outline_undo.drawing),
-      revision: page.revision + 1, geometry_revision: page.geometry_revision + 1, outline_undo: undefined }));
+      revision: page.revision + 1, geometry_revision: page.geometry_revision + 1,
+      outline_reviews: page.outline_undo.outline_reviews, outline_undo: undefined }));
   }
 
   if (action.type === "start") {

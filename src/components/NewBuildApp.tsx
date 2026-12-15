@@ -23,6 +23,7 @@ import { useRoiSession } from "@/hooks/useRoiSession";
 import { useRoiDetection } from "@/hooks/useRoiDetection";
 import { useOutlineDetection } from "@/hooks/useOutlineDetection";
 import type { OutlineBoundaryPolicy } from "@/types/outline";
+import type { ReviewSourceBounds } from "@/types/outlineReview";
 import { OutlineGenerationPanel } from "./newbuild/OutlineGenerationPanel";
 import { roiClient } from "@/integrations/roi/client";
 import { RoiReviewCanvas } from "./newbuild/RoiReviewCanvas";
@@ -91,6 +92,7 @@ export const NewBuildApp = () => {
   const lastOutlinedRoi = useRef<Record<string, string>>({});
   const [outlinePolicy, setOutlinePolicy] = useState<OutlineBoundaryPolicy>("inner_parapet");
   const [outlineNotes, setOutlineNotes] = useState("");
+  const [outlineFocus, setOutlineFocus] = useState<{ requestId: string; bounds: ReviewSourceBounds }>();
   const [paintGeneration, setPaintGeneration] = useState(0);
   const [roofPlanFiles, setRoofPlanFiles] = useState<Record<string, File>>({});
   const outlineDetection = useOutlineDetection(session, {
@@ -385,7 +387,9 @@ export const NewBuildApp = () => {
             acceptedRegions={roiClient.enabled ? acceptedRegions : undefined}
             regionLabels={regionLabels}
             outlineTargetId={roiClient.enabled ? outlineRoiId : undefined}
-            outlineProposals={outlineDetection.result?.proposals}
+            outlineProposals={outlineDetection.proposals}
+            outlineComparison={outlineDetection.comparison}
+            outlineFocus={outlineFocus?.requestId === outlineDetection.result?.request_id ? outlineFocus?.bounds : undefined}
             vectorSegments={activePage?.source.vector_segments}
             outlineGeneration={outlineGeneration}
             unoutlinedRegions={unoutlinedRegions}
@@ -482,6 +486,10 @@ export const NewBuildApp = () => {
           regionLabels={regionLabels} outlinedIds={outlinedRoiIds}
           onRoiChange={setSelectedRoiId} policy={outlinePolicy} onPolicyChange={setOutlinePolicy}
           notes={outlineNotes} onNotesChange={setOutlineNotes} result={outlineDetection.result}
+          reviewControls={roiClient.outlineReviewEnabled ? {
+            review: outlineDetection.review, select: outlineDetection.select, stop: outlineDetection.stop,
+            zoom: bounds => setOutlineFocus({ requestId: outlineDetection.result.request_id, bounds }),
+          } : undefined}
           feedback={outlineDetection.feedback} busy={outlineDetection.busy} restarting={outlineDetection.restarting}
           generate={outlineDetection.generate}
           cancel={outlineDetection.cancel} dismiss={outlineDetection.dismiss} canUndo={outlineDetection.canUndo}
