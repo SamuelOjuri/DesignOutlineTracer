@@ -12,7 +12,8 @@ from uuid import uuid4
 from .contracts import ReferenceError, load_json
 from .outline_benchmark import PRIVATE, REPOSITORY, load_outline_manifest, read_env_file
 from .outline_review_scoring import Limits, score_pairs, study_schedule, unblind
-from .outline_review_validation import VALIDATION_ROOT, audit_validation, load_validation
+from .outline_review_validation import (VALIDATION_ROOT, audit_validation, load_validation,
+                                        reviewed_development_references)
 from .runner import read_bounded_json, write_json
 
 
@@ -49,7 +50,12 @@ def add_commands(commands):
     score.add_argument("--assessments", type=Path, help="Completed blinded assessment records")
     score.add_argument("--costs", type=Path, help="Dispatch ID to actual USD amount, including retries")
     score.add_argument("--stretches", type=Path, help="Private source-pixel labels for development scoring only")
+    score.add_argument("--development-review", action="store_true",
+                       help="Rescore a scripted run against the current hash-checked, reviewed development exteriors")
     score.add_argument("--baseline", type=Path, help="Earlier frozen scripted run of the same replies and settings")
+    diagnose = commands.add_parser("outline-review-diagnose", help="Investigate private Phase 7 development searches")
+    diagnose.add_argument("--run", type=Path, required=True)
+    diagnose.add_argument("--stretches", type=Path, required=True, help="One confirmed development label set")
 
 
 def _development(ids):
@@ -66,6 +72,10 @@ def _development(ids):
                           page_index=c.page_index, roi_box=c.roi_box, boundary_policy=c.boundary_policy))
         refs[c.id] = dict(rings=c.reference.polygons, approved=c.status == "reviewed",
                           mm_per_px=None, tolerance_mm=None)
+        if c.review:
+            refs[c.id]["review"] = c.review.model_dump(mode="json")
+        if c.reference.registration:
+            refs[c.id]["registration"] = c.reference.registration.model_dump()
     return cases, refs
 
 
@@ -339,6 +349,9 @@ def markdown(report):
         lines.append(f"| {name} | {row['n']} | {row['jobs']} | {row['failed']} | {row['deferred']} | "
                      f"{fmt(row['iou'])} | {fmt(row['boundary_f1_2px'])} | {fmt(row['boundary_f1_5px'])} | "
                      f"{row['false_turns_2px']} | {row['lost_turns_2px']} | {row['missing_components']} |")
+    if "development_review" in report:
+        lines += ["", "Scored against the reviewed development exteriors. The captured references are unchanged. "
+                  "Drawing scales are nominal and physical acceptance remains unverified."]
     lines += ["", "| Arm | Calls | Mean USD | Median review ms | Machine p95 ms | Assessed | Unresolved | Median time to approval ms | Rebuilds |",
               "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for name, row in report["overall"].items():
@@ -377,7 +390,9 @@ def markdown(report):
             lines.append(f"| {name} | {row['rings_changed']} | {row['decisions_changed']} | "
                          f"{row['menus_changed']} | {row['gained_menu']} | {row['lost_menu']} |")
     if "stretches" in report:
-        lines += ["", "## Labelled stretches", "",
+        tolerances = ", ".join(f"{v:g} px" for v in report["stretches"].get("tolerances_px", []))
+        heading = "## Labelled stretches" + (f" at {tolerances}" if tolerances else "")
+        lines += ["", heading, "",
                   "Each labelled stretch counts once per replay. A missing audit stays in the denominator. "
                   "Independent path trials measure availability. Only accepted selections can reach the designer.",
                   "", "| Labels | Arm | Problems | Inspected | Options available | Of inspected | "
@@ -435,6 +450,17 @@ def run_command(args):
     if args.command in ("outline-review-capture", "outline-review-replay"):
         return asyncio.run(capture(args))
     protocol, refs, pairs, paid_attempts = _read_run(args.run)
+    if args.command == "outline-review-diagnose":
+        from .outline_review_failures import diagnose
+        if protocol["mode"] != "scripted" or paid_attempts or any(c["split"] != "development" for c in protocol["cases"]):
+            raise ReferenceError("diagnostic_requires_isolated_development_replay")
+        refs = reviewed_development_references(protocol["cases"])
+        report = diagnose(args.run, protocol, pairs, refs, read_bounded_json(args.stretches))
+        report.update(run_id=protocol["run_id"], labels_sha256=_hash(args.stretches),
+                      reference_sha256={k: v["registration"]["reference_sha256"] for k, v in refs.items()})
+        path = Path(mkdtemp(prefix="diagnosis-", dir=args.run)) / "diagnosis.json"
+        write_json(path, report)
+        return dict(status="complete", report=str(path), **report["summary"])
     if args.command == "outline-review-study":
         schedule = study_schedule(pairs, args.designers, seed=args.seed)
         cases = {case["case_id"]: case for case in protocol["cases"]}
@@ -454,7 +480,14 @@ def run_command(args):
         assessments = unblind({"key": key}, load_json(args.assessments.read_text(encoding="utf-8")))
     if args.costs:
         total = _costs(pairs, paid_attempts, args.costs)
+    rescore = getattr(args, "development_review", False)
+    if rescore:
+        if protocol["mode"] != "scripted" or paid_attempts:
+            raise ReferenceError("development_review_requires_scripted_run")
+        refs = reviewed_development_references(protocol["cases"])
     report = score_pairs(pairs, refs, assessments=assessments, limits=protocol["limits"])
+    if rescore:
+        report["development_review"] = refs
     if getattr(args, "baseline", None):
         report["baseline"] = _compare_replays(args.run, protocol, pairs, args.baseline)
     if getattr(args, "stretches", None):
@@ -463,6 +496,7 @@ def run_command(args):
             raise ReferenceError("stretch_scoring_requires_isolated_replay")
         labels = read_bounded_json(args.stretches)
         report["stretches"] = score_stretches(pairs, protocol["cases"], labels)
+        report["stretches"]["tolerances_px"] = sorted({s["tolerance_px"] for s in labels["stretches"]})
         report["stretches"]["labels_sha256"] = _hash(args.stretches)
     report["checkpoint"] = protocol.get("checkpoint")
     report.update(schema_version=VERSION, mode=protocol["mode"], paid_attempts=paid_attempts,

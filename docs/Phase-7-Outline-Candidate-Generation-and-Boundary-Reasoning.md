@@ -24,9 +24,17 @@ paid evaluation remains unmet.
   and one matching numeric label with explicit units. Unsupported styles
   and ambiguous associations supply no physical confirmation.
 - [Stretch scoring](../backend/roi_reference/outline_review_stretches.py)
-  can compare isolated candidates against independent labels. The supplied
-  development references remain drafts. Confirmed availability, harm rates
-  and time to correct approval remain unmeasured.
+  compares isolated candidates against independent labels. The
+  [16 December review](roi-evaluation/development-outline-review.md)
+  records designer sign-off on all four development exteriors. At PDF.js
+  scale 2 the reviewers offered a correct alternative for 0 of 12 mismatches
+  at 5 px and 0 of 19 at 2 px. Harm under real edits and time to correct
+  approval remain unmeasured.
+- The [Step 2 investigation](roi-evaluation/candidate-generation-failures.md)
+  traced all eight rejected alternatives and found no correct path among
+  them. A separate four-corner projection passes geometry on TP17202 south
+  run 3. Independent support for the missing wall and top join is still
+  required before a designer can select it.
 
 ## What should change for a designer
 
@@ -267,8 +275,9 @@ The lower join is hidden. Check both highlighted corners before using this outli
 **Worked case — TP17202 south.** Inspect the full abutment and both short
 returns together. Seek fixed corners on the unaffected adjoining sides.
 Check where the upper and lower faces actually end. Test a continuous side
-only if the two joins can be established. The [draft reference](roi-evaluation/outline-manifest.json)
-used a dimension and a validation layout to interpret a partly undrawn wall.
+only if the two joins can be established. The [reviewed reference](roi-evaluation/outline-manifest.json)
+confirms one continuous wall. Registration used a dimension and a validation
+layout to interpret the partly undrawn joins.
 The reviewer only has the input drawing and authorised context. If these
 cannot establish the face, keep the eight-corner proposal and flag both
 transitions. Never supply the job ID, validation drawing, expected width or

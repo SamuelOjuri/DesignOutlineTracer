@@ -1,8 +1,8 @@
 # Gemini 4 Neon Thinking-Level Benchmark
 
-Date: 2026-12-08. Status: **provisional**. The outline references are drafts
-awaiting domain review (see [outline-benchmark.md](outline-benchmark.md)), and
-the sample is small.
+Date: 2026-12-08. Status: **provisional**. This small-sample comparison
+used the original drafts. See the [subsequent review](development-outline-review.md)
+for the confirmed exteriors and updated low-setting replay.
 
 **Decision: `ROI_THINKING_LEVEL=low`** (now the default). `low` matched or beat
 `medium` on every scored task, at about a third of the latency and cost.

@@ -40,9 +40,8 @@ The model's step is 22.826 px wide. Its upper run is 18.635 px away from the
 continuous inner roof edge. The connector has zero raster support in the
 production result; the upper run is marked ambiguous and unsupported.
 
-The existing reference uses x=1656 for the full right boundary. That reference
-is still `awaiting_review`: its exact insulation convention remains provisional.
-Both of the continuous roof-edge faces nevertheless contradict the model's
+The [designer review](development-outline-review.md) subsequently confirmed
+x=1656 for the full right boundary. Both continuous roof-edge faces contradict the model's
 switch between the terrace and roof perimeters.
 
 ## Why the v2 pipeline preserved it

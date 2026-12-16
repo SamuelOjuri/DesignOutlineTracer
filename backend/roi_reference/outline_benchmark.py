@@ -33,8 +33,18 @@ class StrictModel(BaseModel):
 
 
 class OutlineReview(StrictModel):
-    reviewer: str = Field(min_length=1, max_length=120)
+    reviewer: str = Field(pattern=r"\S", max_length=120)
+    role: str | None = Field(default=None, pattern=r"\S", max_length=120)
     reviewed_on: date
+
+
+class OutlineRegistration(StrictModel):
+    """Pin the exact development exterior. Nominal drawing units are not calibration."""
+
+    sample_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}$")
+    roof_id: str = Field(pattern=r"\S")
+    reference_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    nominal_mm_per_px: float = Field(gt=0, allow_inf_nan=False)
 
 
 class OutlineReference(StrictModel):
@@ -42,6 +52,7 @@ class OutlineReference(StrictModel):
     method: str = Field(min_length=1, max_length=2000)
     notes: str | None = Field(default=None, max_length=2000)
     edges: list[dict] | None = None
+    registration: OutlineRegistration | None = None
 
     @model_validator(mode="after")
     def rings(self):

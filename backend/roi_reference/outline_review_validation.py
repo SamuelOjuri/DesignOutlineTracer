@@ -15,6 +15,7 @@ from .runner import read_bounded_json
 
 
 VALIDATION_ROOT = REPOSITORY / "docs/validation/Validation Data 15122026"
+DEVELOPMENT_ROOT = REPOSITORY / "docs/validation/Development"
 
 
 class Region(BaseModel):
@@ -82,6 +83,19 @@ def _source_size(sample):
     return list(map(int, actual))
 
 
+def _sample(root, path):
+    if not path.resolve().is_relative_to(root):
+        raise ReferenceError("validation_path_outside_pack")
+    sample = read_bounded_json(path)
+    inputs = path.parent.parent / "inputs"
+    filename = sample["input"]["file"]
+    document = (inputs / filename).resolve()
+    if (document.suffix.lower() != ".pdf" or document.name != filename or
+            document.parent != inputs or not document.is_relative_to(root)):
+        raise ReferenceError("invalid_validation_pdf_path")
+    return sample, document
+
+
 def _samples(root):
     root = root.resolve()
     development = [c for c in load_outline_manifest().cases if c.split == "development"]
@@ -89,19 +103,12 @@ def _samples(root):
     development_jobs = {c.id.partition("-")[0].casefold() for c in development}
     samples, jobs, sources = {}, {}, {}
     for path in sorted(root.glob("*/references/*_reference.json")):
-        if not path.resolve().is_relative_to(root):
-            raise ReferenceError("validation_path_outside_pack")
-        sample = read_bounded_json(path)
+        sample, document = _sample(root, path)
         sid, project = sample["sample_id"], sample["project_id"]
         group = sample.get("project_group") or project
         if not sid or sid in samples:
             raise ReferenceError("duplicate_validation_sample")
         page = sample["input"]
-        inputs = path.parent.parent / "inputs"
-        document = (inputs / page["file"]).resolve()
-        if (document.suffix.lower() != ".pdf" or document.name != page["file"] or
-                document.parent != inputs or not document.is_relative_to(root)):
-            raise ReferenceError("invalid_validation_pdf_path")
         if (not group or not project or jobs.setdefault(project, group) != group or
                 sources.setdefault(page["sha256"], group) != group):
             raise ReferenceError("inconsistent_validation_job")
@@ -140,17 +147,17 @@ def audit_validation(root: Path = VALIDATION_ROOT) -> dict:
                 cohorts=dict(Counter(r["cohort"] for r in rows)), samples=rows)
 
 
-def _rings(sample, region):
+def _rings(sample, roof_ids, combined_footprint=False):
     # The raw roof sections and assembled footprint are alternatives, never additive.
     # Internal openings, CAD millimetres and net exteriors are out of scope.
-    if region.combined_footprint:
+    if combined_footprint:
         footprint = sample["combined_footprint"]
         selected = footprint.get("components", [footprint])
     else:
         roofs = {roof["id"]: roof for roof in sample["roofs"]}
-        if len(roofs) != len(sample["roofs"]) or not set(region.roof_ids) <= roofs.keys():
+        if len(roofs) != len(sample["roofs"]) or not set(roof_ids) <= roofs.keys():
             raise ReferenceError("invalid_validation_roof_ids")
-        selected = [roofs[rid] for rid in region.roof_ids]
+        selected = [roofs[rid] for rid in roof_ids]
     rings = [part["exterior"]["page_px"] for part in selected]
     width, height = sample["coordinates"]["page_px"]["viewport_size_px"]
     if (not 1 <= len(rings) <= 8 or any(len(ring) < 3 for ring in rings) or
@@ -182,7 +189,55 @@ def load_validation(root: Path, manifest_path: Path) -> tuple[list[dict], dict]:
                           source_rotation=page["rotation_deg"],
                           roi_box=region.roi_box, boundary_policy=region.boundary_policy,
                           boundary_notes=region.boundary_notes))
-        refs[region.case_id] = dict(rings=_rings(sample, region), approved=True, sample_id=region.sample_id,
+        refs[region.case_id] = dict(rings=_rings(sample, region.roof_ids, region.combined_footprint),
+                                    approved=True, sample_id=region.sample_id,
                                     reviewer=region.reviewer, reviewed_on=region.reviewed_on.isoformat(),
                                     mm_per_px=region.mm_per_px, tolerance_mm=region.tolerance_mm)
     return cases, refs
+
+
+def reviewed_development_references(cases, root: Path = DEVELOPMENT_ROOT) -> dict:
+    """Verify the current manifest against the signed-off exteriors for offline rescoring only."""
+    manifest = load_outline_manifest()
+    if manifest.render.get("scale") != 2:
+        raise ReferenceError("invalid_validation_frame")
+    approved = {c.id: c for c in manifest.cases if c.split == "development" and c.status == "reviewed"}
+    root = root.resolve()
+    refs = {}
+    for case in cases:
+        cid = case["case_id"]
+        record = approved.get(cid)
+        if (case["split"] != "development" or not record or not record.reference.registration or cid in refs
+                or case["source_sha256"] != record.source_sha256 or case["page_index"] != record.page_index
+                or case["boundary_policy"] != record.boundary_policy or case["roi_box"] != record.roi_box):
+            raise ReferenceError("development_case_mismatch")
+        entry = record.reference.registration
+        sid = entry.sample_id
+        path = root / f"{sid}_validation" / "references" / f"{sid}_reference.json"
+        sample, document = _sample(root, path)
+        page = sample["input"]
+        if (sample["split"] != "development" or sample["sample_id"] != sid
+                or sha256(path.read_bytes()).hexdigest() != entry.reference_sha256
+                or page["sha256"] != record.source_sha256 or page["page_index"] != record.page_index
+                or sha256(document.read_bytes()).hexdigest() != page["sha256"]):
+            raise ReferenceError("development_source_mismatch")
+        _source_size(sample)
+        rings = _rings(sample, [entry.roof_id])
+        roof = next(r for r in sample["roofs"] if r["id"] == entry.roof_id)
+        # The same PDF contains both TP17202 regions. Check the registered roof independently.
+        if len(sample["roofs"]) == 1:
+            registered = sample["provenance"]["case_id"]
+        else:
+            matches = [r["case_id"] for r in sample["quality_checks"]["registration"]["by_roof"]
+                       if r["id"] == entry.roof_id]
+            registered = matches[0] if len(matches) == 1 else None
+        scale = sample["coordinates"]["cad_mm_to_page_px"]["nominal_scale_px_per_mm"]
+        if (registered != cid or roof["boundary_convention"] != record.boundary_policy
+                or roof["exterior"]["vertex_count"] != len(rings[0])
+                or not isclose(scale * entry.nominal_mm_per_px, 1)
+                or rings != record.reference.model_dump(mode="json")["polygons"]):
+            raise ReferenceError("development_exterior_mismatch")
+        refs[cid] = dict(rings=rings, approved=True, source_sha256=record.source_sha256,
+                         review=record.review.model_dump(mode="json"), registration=entry.model_dump(),
+                         mm_per_px=None, tolerance_mm=None)
+    return refs

@@ -69,6 +69,10 @@ class ProviderTests(unittest.TestCase):
         # every other reference module stays independent of backend.app.
         measures_app = {"outline_benchmark.py", "outline_side_aware.py", "outline_review_benchmark.py",
                         "outline_review_capture.py", "outline_review_renderer.py"}
+        # The offline diagnosis replays only the drawing and geometry checks.
+        diagnostic_modules = {"backend.app.outline_" + name for name in (
+            "geometry", "models", "review_boundary", "review_dimensions", "review_geometry",
+            "review_graph", "review_models", "review_splice")}
         for path in ROOT.glob("*.py"):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 modules = []
@@ -78,5 +82,7 @@ class ProviderTests(unittest.TestCase):
                     modules = [node.module or ""]
                 for module in modules:
                     self.assertFalse(module.startswith("google.colab"), Path(path).name)
-                    if Path(path).name not in measures_app:
+                    if path.name == "outline_review_failures.py" and module in diagnostic_modules:
+                        continue
+                    if path.name not in measures_app:
                         self.assertFalse(module == "app" or module.startswith(("app.", "backend.app")), Path(path).name)

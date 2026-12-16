@@ -26,8 +26,12 @@
         357
       ],
       "boundary_policy": "inner_parapet",
-      "status": "awaiting_review",
-      "review": null,
+      "status": "reviewed",
+      "review": {
+        "reviewer": "Sam",
+        "role": "Design Architect",
+        "reviewed_on": "2026-12-15"
+      },
       "reference": {
         "polygons": [
           [
@@ -96,7 +100,13 @@
           }
         ],
         "method": "Approximate L-shape (terrace + ASHP area, as consistently proposed by the model and accepted in the app) snapped with snap_reference(search=16, overpaint=8, min_coverage=0.5) to PDF.js vector lines; ASHP top edge overridden to y=1241.84.",
-        "notes": "Scope includes the green roof. Edges follow the inner line of the roof-edge upstand pair. The nested inner pair (x~1640/1646, y~1246/1252, y~2149/2155, x~396/401) bounds the paved terrace/balustrade zone, not the insulation scope, hence the ASHP-top override. The 5.5 px step in the top face at x 386-453 (y 1719.4 vs 1713.9) is simplified to y=1713.92."
+        "notes": "Include the ASHP area and green roof. Follow the inner upstand, with the full east face at x = 1656. The balustrade and paved zone are internal. Carry the edge at y = 1713.92 through to x = 385.92 across the 5.52 px gully detail.",
+        "registration": {
+          "sample_id": "251004_WD03_C7",
+          "roof_id": "R1",
+          "reference_sha256": "ae77cd19df776202711687ef39de3303109c24fb54bb8ae905c519e53b5f3c96",
+          "nominal_mm_per_px": 8.819444444444445
+        }
       }
     },
     {
@@ -118,137 +128,73 @@
         699
       ],
       "boundary_policy": "inner_parapet",
-      "status": "awaiting_review",
-      "review": null,
+      "status": "reviewed",
+      "review": {
+        "reviewer": "Sam",
+        "role": "Design Architect",
+        "reviewed_on": "2026-12-15"
+      },
       "reference": {
         "polygons": [
           [
             [
-              816.96,
-              2088.08
+              816.41218992,
+              2086.3247984
             ],
             [
-              1470.5,
-              2088.08
+              1487.45218992,
+              2086.3247984
             ],
             [
-              1470.5,
-              1624.4
+              1487.45218992,
+              1624.0847984
             ],
             [
-              2233.5,
-              1624.4
+              2230.49218992,
+              1624.0847984
             ],
             [
-              2233.5,
-              1773.2
+              2230.49218992,
+              1771.6847984
             ],
             [
-              3240.72,
-              1773.2
+              3243.53218992,
+              1771.6847984
             ],
             [
-              3240.72,
-              2351.12
+              3243.53218992,
+              2349.1247984
             ],
             [
-              1788.96,
-              2351.12
+              1786.25218992,
+              2349.1247984
             ],
             [
-              1788.96,
-              2618.96
+              1786.25218992,
+              2619.1247984
             ],
             [
-              1115.4,
-              2618.96
+              1114.49218992,
+              2619.1247984
             ],
             [
-              1115.4,
-              2223.44
+              1114.49218992,
+              2222.4047984
             ],
             [
-              816.96,
-              2223.44
+              816.41218992,
+              2222.4047984
             ]
           ]
         ],
-        "edges": [
-          {
-            "kind": "H",
-            "approximate": 2089.92,
-            "chosen": 2088.08,
-            "source": "vector"
-          },
-          {
-            "kind": "V",
-            "approximate": 1486.56,
-            "chosen": 1470.5,
-            "source": "raster"
-          },
-          {
-            "kind": "H",
-            "approximate": 1630.08,
-            "chosen": 1624.4,
-            "source": "vector"
-          },
-          {
-            "kind": "V",
-            "approximate": 2232.0,
-            "chosen": 2233.5,
-            "source": "raster"
-          },
-          {
-            "kind": "H",
-            "approximate": 1775.04,
-            "chosen": 1773.2,
-            "source": "vector"
-          },
-          {
-            "kind": "V",
-            "approximate": 3237.12,
-            "chosen": 3240.72,
-            "source": "vector_merged_step"
-          },
-          {
-            "kind": "H",
-            "approximate": 2349.12,
-            "chosen": 2351.12,
-            "source": "vector"
-          },
-          {
-            "kind": "V",
-            "approximate": 1785.6,
-            "chosen": 1788.96,
-            "source": "vector"
-          },
-          {
-            "kind": "H",
-            "approximate": 2616.0,
-            "chosen": 2618.96,
-            "source": "vector"
-          },
-          {
-            "kind": "V",
-            "approximate": 1107.84,
-            "chosen": 1115.4,
-            "source": "vector_merged_step"
-          },
-          {
-            "kind": "H",
-            "approximate": 2219.52,
-            "chosen": 2223.44,
-            "source": "vector_merged_step"
-          },
-          {
-            "kind": "V",
-            "approximate": 817.92,
-            "chosen": 816.96,
-            "source": "vector"
-          }
-        ],
-        "method": "docs/validation/TP17221_2501_mask.jpg (cyan HSV 86-106/35-130/180-255, scaled 2/(150/72)) cleaned of features < 12 px, then snap_reference(search=16, overpaint=3, min_coverage=0.5) with raster fallback for unstroked edges.",
-        "notes": "Mask jogs at outlets (rwp.1-3, 5) are paint bleed: the same drawn line continues across them, so they were merged. Two edges against filled existing-roof areas and the hip-roof abutment have no stroked line and use the raster boundary. ROI is the observed roof-roi-v3 box widened by 4/1000 at the top so it does not clip the reference."
+        "method": "Revision A green perimeter registered to the 1:50 input using a fixed scale and one translation fitted to five rooflight centres. Preserve the twelve straight runs in full-page coordinates.",
+        "notes": "The hip abutment uses the registered line at x = 1487.45218992 px. Keep the single angular hip corner and the stepped returns. Ignore the inlet boxes, downpipes and infill hatching. The earlier mask used x = 1470.5 px.",
+        "registration": {
+          "sample_id": "TP17221_25.01_A",
+          "roof_id": "R1",
+          "reference_sha256": "71f248003c8fb573051ee7bd60bc793f481ed83be6f04eaecd9b7eca8f145a03",
+          "nominal_mm_per_px": 8.819444444444445
+        }
       }
     },
     {
@@ -270,8 +216,12 @@
         281
       ],
       "boundary_policy": "inner_parapet",
-      "status": "awaiting_review",
-      "review": null,
+      "status": "reviewed",
+      "review": {
+        "reviewer": "Sam",
+        "role": "Design Architect",
+        "reviewed_on": "2026-12-15"
+      },
       "reference": {
         "polygons": [
           [
@@ -293,8 +243,14 @@
             ]
           ]
         ],
-        "method": "Inner left/top/bottom faces from PDF.js vector lines; width 1494 mm from the drawing's own dimension and docs/validation/TP17202_25.01_outline-validation.jpg, at 1:100 (verified: inner height 177.84 px = 3136 mm).",
-        "notes": "The right side abuts the adjacent building wall, which is skewed and partly undrawn; the dimensioned width defines it."
+        "method": "Register the 1494 x 3136 mm Revision A exterior to the inner left face and top and bottom strokes on the marked input. The nominal 1:100 input registration preserves the slight skew.",
+        "notes": "The right abutment is continuous between vertices 2 and 3. The wall detail and partly undrawn joins do not create insulation returns.",
+        "registration": {
+          "sample_id": "TP17202_25.01_A",
+          "roof_id": "R1",
+          "reference_sha256": "a43f44d120aaea8be4889b64624365543c54a4c3cbbd10705caee90a39c0268f",
+          "nominal_mm_per_px": 17.63888888888889
+        }
       }
     },
     {
@@ -316,8 +272,12 @@
         281
       ],
       "boundary_policy": "inner_parapet",
-      "status": "awaiting_review",
-      "review": null,
+      "status": "reviewed",
+      "review": {
+        "reviewer": "Sam",
+        "role": "Design Architect",
+        "reviewed_on": "2026-12-15"
+      },
       "reference": {
         "polygons": [
           [
@@ -339,8 +299,14 @@
             ]
           ]
         ],
-        "method": "Inner left/top/bottom faces from PDF.js vector lines; width 1569 mm from the drawing's own dimension and the outline-validation layout, at 1:100.",
-        "notes": "As tp17202-north."
+        "method": "Register the 1569 x 3136 mm Revision A exterior to the inner left face and top and bottom strokes on the marked input. The nominal 1:100 input registration preserves the slight skew.",
+        "notes": "The right abutment is continuous between vertices 2 and 3. The wall detail and partly undrawn joins do not create insulation returns.",
+        "registration": {
+          "sample_id": "TP17202_25.01_A",
+          "roof_id": "R2",
+          "reference_sha256": "a43f44d120aaea8be4889b64624365543c54a4c3cbbd10705caee90a39c0268f",
+          "nominal_mm_per_px": 17.63888888888889
+        }
       }
     }
   ]

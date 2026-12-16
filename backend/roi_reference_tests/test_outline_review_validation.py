@@ -4,11 +4,14 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
 from backend.roi_reference.contracts import ReferenceError
-from backend.roi_reference.outline_review_validation import audit_validation, load_validation
+from backend.roi_reference.outline_benchmark import OutlineManifest
+from backend.roi_reference.outline_review_validation import (audit_validation, load_validation,
+                                                             reviewed_development_references)
 
 
 class ValidationTests(unittest.TestCase):
@@ -127,3 +130,43 @@ class ValidationTests(unittest.TestCase):
         self.assertIn("development_source", audit_validation(self.root)["samples"][0]["reasons"])
         with self.assertRaisesRegex(ReferenceError, "ineligible"):
             self.load()
+
+    def test_reviewed_development_exterior_is_pinned_separately_from_raw_pack_approval(self):
+        sid = self.sample["sample_id"]
+        folder = self.root / f"{sid}_validation"
+        roof = self.sample["roofs"][0]
+        roof.update(boundary_convention="inner_parapet")
+        roof["exterior"]["vertex_count"] = 4
+        self.sample["coordinates"]["cad_mm_to_page_px"] = {"nominal_scale_px_per_mm": .1}
+        self.save(folder.name, split="development", designer_approval="pending",
+                  benchmark_eligible=False, provenance={"case_id": "north"})
+        path = folder / "references" / f"{sid}_reference.json"
+        (folder / "references/test_reference.json").rename(path)
+        registration = dict(sample_id=sid, roof_id="R1", reference_sha256=sha256(path.read_bytes()).hexdigest(),
+                            nominal_mm_per_px=10)
+        case = dict(split="development", source_sha256=self.sample["input"]["sha256"], page_index=0,
+                    boundary_policy="inner_parapet", roi_box=[0, 0, 1000, 1000])
+        entry = dict(**case, id="north", document="example.pdf", tags=[], status="reviewed",
+                     review=dict(reviewer="designer", reviewed_on="2026-12-15"),
+                     reference=dict(method="registered", polygons=[self.ring], registration=registration))
+        manifest = OutlineManifest(schema_version="outline-evaluation-v1", policy_status="draft",
+                                   render={"scale": 2}, cases=[entry])
+        replay = dict(**case, case_id="north")
+        with patch("backend.roi_reference.outline_review_validation.load_outline_manifest", return_value=manifest):
+            refs = reviewed_development_references([replay], self.root)
+            self.assertTrue(refs["north"]["approved"])
+            self.assertEqual(refs["north"]["rings"], [self.ring])
+            self.assertIsNone(refs["north"]["mm_per_px"])
+            self.assertIsNone(refs["north"]["tolerance_mm"])
+            self.assertNotIn("secret", json.dumps(refs))
+            for changes in [dict(split="held_out"), dict(page_index=1), dict(boundary_policy="roof_deck"),
+                            dict(source_sha256="a"*64), dict(roi_box=[10, 10, 900, 900])]:
+                with self.assertRaisesRegex(ReferenceError, "development_case_mismatch"):
+                    reviewed_development_references([replay | changes], self.root)
+            manifest.cases[0].reference.polygons[0].reverse()
+            with self.assertRaisesRegex(ReferenceError, "development_exterior_mismatch"):
+                reviewed_development_references([replay], self.root)
+            manifest.cases[0].reference.polygons[0].reverse()
+            path.write_bytes(path.read_bytes() + b" ")
+            with self.assertRaisesRegex(ReferenceError, "development_source_mismatch"):
+                reviewed_development_references([replay], self.root)

@@ -214,11 +214,21 @@ class SideAwareTests(unittest.TestCase):
 class OutlineBenchmarkTests(unittest.TestCase):
     def test_committed_manifest_is_valid_and_reviews_are_enforced(self):
         manifest = load_outline_manifest()
-        self.assertGreaterEqual(len(manifest.cases), 3)
+        registered = {c.id: c for c in manifest.cases if c.reference.registration}
+        expected = {"251004-terrace": ("R1", 6), "tp17221-roof": ("R1", 12),
+                    "tp17202-north": ("R1", 4), "tp17202-south": ("R2", 4)}
+        for cid, (roof, corners) in expected.items():
+            case = registered[cid]
+            self.assertEqual((case.split, case.status, case.boundary_policy),
+                             ("development", "reviewed", "inner_parapet"))
+            self.assertEqual(case.reference.registration.roof_id, roof)
+            self.assertEqual([len(ring) for ring in case.reference.polygons], [corners])
+            self.assertTrue(case.review.role)
         data = json.loads(manifest.model_dump_json())
-        data["cases"][0]["status"] = "reviewed"
-        with self.assertRaises(ValidationError):
-            OutlineManifest.model_validate(data)
+        for status, review in [("awaiting_review", data["cases"][0]["review"]), ("reviewed", None)]:
+            data["cases"][0].update(status=status, review=review)
+            with self.assertRaises(ValidationError):
+                OutlineManifest.model_validate(data)
 
     def test_roi_vectors_mirror_the_frontend_filter(self):
         inside = segment((100, 100), (200, 100))

@@ -394,7 +394,8 @@ correction time. Use agreed boundary conventions and verified scale before
 converting errors to physical units. Keep reference answers out of model inputs
 when measuring accuracy.
 
-[outline-benchmark.md](roi-evaluation/outline-benchmark.md) is the first step:
-draft references for four cases, a capped live-capture command, and offline
+[outline-benchmark.md](roi-evaluation/outline-benchmark.md) covers the
+[four reviewed development exteriors](roi-evaluation/development-outline-review.md),
+a capped live-capture command, and offline
 scoring of geometry variants on the same captured replies. It also records an
 OpenCV "which side is the roof" experiment that is not in the live service.

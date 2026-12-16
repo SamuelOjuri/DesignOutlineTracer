@@ -1,8 +1,19 @@
 # Paired roof outline review benchmark
 
-**15 December 2026 · Pilot off.** The evaluation code is ready for a supervised
-study. The development replay below tests path availability. No fresh model
+**16 December 2026 · Pilot off.** The development replay tests path availability. No fresh model
 decisions, live costs or designer approval times have been measured.
+
+**Step 1 complete.** The [reviewed development exteriors and comparisons](development-outline-review.md)
+cover all four regions. Against the same 12 first passes, boundary F1 is
+**93.05% at 5 px** and **73.06% at 2 px**, both at PDF.js scale 2. The
+registered TP17221 perimeter supersedes the old mask. Phase 6 and Phase 7
+still give identical geometry. The 15 December tables below preserve the
+original draft baseline.
+
+**Step 2 complete.** The [candidate failure investigation](candidate-generation-failures.md)
+checks all eight rejected paths, 42 follow-ups and 20 wider spans. None of
+the original alternatives repaired a confirmed error. The TP17202 south
+experiment matches both tolerances but still lacks evidence at the joins.
 
 The [implementation plan](../Agentic-Roof-Outline-Review-Implementation-Plan.md)
 defines the primary outcome as elapsed time from **Generate outline** to a
@@ -120,11 +131,11 @@ turns at 2 px and no missing components. In the [synthetic cases](../../backend/
 visible evidence permitted a false step to be replaced, and even one
 surviving connector prevented its removal. Ambiguous inputs still deferred.
 
-**Paid evaluation remains blocked.** No designer-confirmed stretches were
-available. Correct-path availability, physical error, harm on confirmed
-returns, live cost and time to correct approval remain unknown. The next
-offline check needs independent labels on the disputed faces and joins,
-particularly the anchor choices on 251004 and the gap on TP17202 south.
+**Paid evaluation remains blocked.** The original replay predated the
+reviewed labels. The [subsequent comparison](development-outline-review.md#same-replies-reviewed-exteriors)
+found zero selectable corrections in 12 mismatches at 5 px and 19 at 2 px
+per review policy. The [next offline test](candidate-generation-failures.md#decision-for-step-3)
+targets independent support for the continuous wall on TP17202 south.
 More paths alone would not meet the [proposed threshold](../Phase-7-Outline-Candidate-Generation-and-Boundary-Reasoning.md#delivery-and-release-checks).
 
 ## What the comparison measures
@@ -227,7 +238,12 @@ traces. Their stage counters are unknown.
 
 ### Designer-labelled development stretches
 
-Only the offline scorer reads these labels. Save one private JSON file per
+The [four-region review](development-outline-review.md#reproduce-offline)
+includes the commands for rescoring older scripted runs with
+`--development-review` and the two private label sets.
+
+The [offline diagnostic](candidate-generation-failures.md#reproduce-offline)
+uses the same labels for scoring after construction. Save one private JSON file per
 frozen set using the source PDF hash and the scale-2 source page coordinates.
 This synthetic example describes a possible correction. A designer records
 the observed stretch in `scope` including both joins, the accepted face, and
@@ -279,8 +295,8 @@ The supplied pack contains **10 jobs**. All input SHA-256 hashes matched.
 Eight jobs await review and two are reference-only. Among the eight, three
 have marked scope, one depicts an existing scheme and four have no confirmed
 blind designation. No job was promoted, sent to a provider or scored. The
-issued design and derived aerial reference stay excluded. The four older
-development regions on three jobs also have draft references.
+issued design and derived aerial reference stay excluded. The four reviewed
+development regions on three jobs remain outside this pack.
 
 The [adapter](../../backend/roi_reference/outline_review_validation.py)
 reads the version 1.0 and 1.1 private packs. When a designer signs off a

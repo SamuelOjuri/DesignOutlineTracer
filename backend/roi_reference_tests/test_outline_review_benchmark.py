@@ -255,6 +255,14 @@ class PairTests(unittest.IsolatedAsyncioTestCase):
             delta = benchmark._compare_replays(folders[1], protocol, pairs, folders[0])
             self.assertEqual(delta["pairs"], 1)
             self.assertFalse(any(sum(row.values()) for row in delta["by_arm"].values()))
+            args = SimpleNamespace(command="outline-review-score", run=folders[1], assessments=None,
+                                   costs=None, development_review=True)
+            reviewed = {"private_case": dict(rings=[STEP], approved=True)}
+            with patch.object(benchmark, "reviewed_development_references", return_value=reviewed):
+                scored = benchmark.run_command(args)
+            self.assertEqual(scored["overall"]["A"]["iou"], 1.)
+            self.assertFalse(benchmark._read_run(folders[1])[1]["private_case"]["approved"])
+            self.assertNotIn("private_case", Path(scored["report"]).with_suffix(".md").read_text(encoding="utf-8"))
             pairs[0]["arms"]["A"]["rings"] = []
             with self.assertRaisesRegex(ReferenceError, "replay_first_pass_mismatch"):
                 benchmark._compare_replays(folders[1], protocol, pairs, folders[0])
@@ -267,6 +275,10 @@ class PairTests(unittest.IsolatedAsyncioTestCase):
             await benchmark._execute(self.root, [CASE], self.settings, CallBudget(4), "ABC", 1, {}, Provider())
         args = SimpleNamespace(command="outline-review-score", run=self.root, assessments=None, costs=None)
         with patch.object(benchmark, "RUNS", self.root), patch("backend.app.gemini.GeminiProvider") as provider:
+            args.development_review = True
+            with self.assertRaisesRegex(ReferenceError, "development_review_requires_scripted_run"):
+                benchmark.run_command(args)
+            args.development_review = False
             report = benchmark.run_command(args)
             self.assertEqual(report["overall"]["C"]["iou"], 1)
             self.assertIsNone(report["overall"]["A"]["mean_cost_usd"])
@@ -293,6 +305,20 @@ class PairTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OptInTests(unittest.TestCase):
+    def test_development_sign_off_and_targets_stay_out_of_generation(self):
+        cases, refs = benchmark._development(["tp17202-north", "tp17202-south"])
+        for case in cases:
+            ref = refs[case["case_id"]]
+            self.assertTrue(ref["approved"])
+            self.assertIsNone(ref["mm_per_px"])
+            self.assertIsNone(ref["tolerance_mm"])
+            self.assertEqual(set(case), {"case_id", "job_id", "tags", "split", "document", "source_sha256",
+                                         "page_index", "roi_box", "boundary_policy"})
+            self.assertNotIn(ref["registration"]["reference_sha256"], json.dumps(case))
+            self.assertNotIn(json.dumps(ref["rings"]), json.dumps(case))
+        self.assertNotEqual(refs["tp17202-north"]["registration"]["roof_id"],
+                            refs["tp17202-south"]["registration"]["roof_id"])
+
     def test_fail_closed_before_rendering_loading_secrets_or_creating_provider(self):
         for options, code in [([], "live_capture_not_authorized"),
                               (["--allow-live"], "live_capture_not_authorized"),

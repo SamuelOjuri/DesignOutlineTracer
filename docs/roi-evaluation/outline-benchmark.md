@@ -1,8 +1,9 @@
 # Outline Benchmark: JSON Mode, Shapely Clean-up And OpenCV Experiment
 
-Date: 2026-11-02. Status: **provisional**. All reference outlines are drafts
-(`awaiting_review`) until a roof-domain reviewer approves them. The decisions
-below may change after that review.
+The **2 November 2026** experiment used draft exteriors. The subsequent
+[designer review and rescoring](development-outline-review.md) covers all
+four development regions and replaces the TP17221 mask. Historical numbers
+below retain their original references.
 
 For the three-arm evaluation, validation pack audit and pilot criteria, see
 the [Phase 6 benchmark](outline-review-benchmark.md).
@@ -88,22 +89,20 @@ are not modified.
 [outline-manifest.json](outline-manifest.json) holds four cases from three
 drawings, all using the `inner_parapet` convention:
 
-| Case | Drawing | How the draft was made |
+| Case | Drawing | How the original draft was made |
 |---|---|---|
 | `251004-terrace` | `251004 WD03 C7.pdf` | Approximate scope snapped to drawn lines; the ASHP-zone top edge was set by hand (see notes in the manifest) |
 | `tp17221-roof` | TP17221 | Coloured scope mask snapped to drawn lines |
 | `tp17202-north`, `tp17202-south` | TP17202 | Inner parapet faces, with widths taken from the drawing's dimensions |
 
-Snapping rule: each edge moves to the drawn line nearest the roof interior,
-within 16 px. Edges with no drawn line use the strongest raster edge, and the
-manifest records which. Every decision is listed in the per-case `edges`
-report. TP17256 is not in this first draft set; its scope needs a reviewer's
-decision before a reference can be drawn.
+The original snapping rule moved each edge to the drawn line nearest the roof
+interior within 16 px. Edges without a drawn line used the strongest raster
+edge. TP17256 remains outside the four-region evaluation.
 
 **Bias caveat:** the references follow the "innermost drawn face" rule. The
 OpenCV variant uses a similar idea, so part of its gain may come from this
-shared assumption rather than better accuracy. A reviewer should confirm the
-references before its result is relied on.
+shared assumption. Reassess any historical variant against the current
+references before relying on its result.
 
 ## Metrics
 
@@ -154,7 +153,7 @@ byte for byte. Keep it in the ignored private directory.
 The 13 December offline replay used the 12 saved `gemini-4-neon` low
 thinking-level replies from the [8 December benchmark](neon-thinking-benchmark.md),
 three per case. The figures below use `production+shapely` with the v8 fitter.
-All 12 runs returned outlines. All four reference shapes still await review.
+All 12 runs returned outlines. The four references were drafts at that time.
 
 | Case | True @2px | False @2px | Lost @2px | True @5px | False @5px | Lost @5px |
 |---|---:|---:|---:|---:|---:|---:|
@@ -277,8 +276,9 @@ it adds the `side_aware_reselection` warning.
 
 ## Reviewing The References
 
-Run `outline-review` and check each sheet: the red line should follow the
-inner face of the roof boundary at every zoomed corner. To approve a case, set
-its `status` to `reviewed` and fill in `review` (`reviewer`, `reviewed_on`).
+Run `outline-review` with a new private `--output` directory and check that
+the red line follows the inner face at every zoomed corner. Preserve earlier
+sheets as provenance. Record a designer's approval by setting `status` to
+`reviewed` and filling in `review` (`reviewer`, `role`, `reviewed_on`).
 Validation rejects either change without the other. Then re-run
 `outline-score`; the report drops "Provisional" once every case is reviewed.
