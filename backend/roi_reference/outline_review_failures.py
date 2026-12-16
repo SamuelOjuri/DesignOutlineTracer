@@ -234,15 +234,18 @@ def _initial(view, tile, annotations, base, bounds, source):
     fitted = _points(proposal.points)
     path = tuple(fitted[i] for i in view["section_indices"])
     snap = g._max_shift(bounds)
-    corridor = window(path, 5 * snap)
+    graph_path = path
+    if stops := view.get("fixed_flank_stops"):
+        graph_path = (tuple(stops[0]), *path[1:-1], tuple(stops[1]))
+    corridor = window(graph_path, 5 * snap)
     local = tuple(fn(a, b) for a, b, fn in zip(bounds, corridor, (max, max, min, min)))
     index = StrokeIndex([s for s in tile.strokes if s.id not in annotations])
-    graph = build_graph(index.query(local), path, 5 * snap)
+    graph = build_graph(index.query(local), graph_path, 5 * snap)
     if (graph.stats != view["graph"] or list(graph.limits) != view["limits"] or graph.truncated
             or tuple(map(tuple, view["candidates"][0]["points"])) != path):
         raise ReferenceError("diagnostic_graph_mismatch")
-    degrees = [len(graph._adjacent.get(p, ())) for p in (path[0], path[-1])]
-    connected = path[-1] in _component(graph, path[0])
+    degrees = [len(graph._adjacent.get(p, ())) for p in (graph_path[0], graph_path[-1])]
+    connected = graph_path[-1] in _component(graph, graph_path[0])
     options = []
     for candidate in view["candidates"] + view["filtered_candidates"]:
         if candidate["original"]:

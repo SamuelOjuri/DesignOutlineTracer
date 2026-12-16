@@ -15,6 +15,12 @@ checks all eight rejected paths, 42 follow-ups and 20 wider spans. None of
 the original alternatives repaired a confirmed error. The TP17202 south
 experiment matches both tolerances but still lacks evidence at the joins.
 
+**Step 3 complete on a separate development replay.** The
+[251004 ASHP head](real-world-correction.md) gained a selectable correction
+at 5 px and 2 px against the Phase 6 controller. The November archive
+predates the current prompt. Its results stay separate from the unchanged
+12 December pairs, which preserved all three TP17221 west returns.
+
 The [implementation plan](../Agentic-Roof-Outline-Review-Implementation-Plan.md)
 defines the primary outcome as elapsed time from **Generate outline** to a
 correct, independently confirmed perimeter. The [Step 3 guide](../Automatic-Roof-Outlines.md#optional-review-in-step-3)
@@ -131,12 +137,13 @@ turns at 2 px and no missing components. In the [synthetic cases](../../backend/
 visible evidence permitted a false step to be replaced, and even one
 surviving connector prevented its removal. Ambiguous inputs still deferred.
 
-**Paid evaluation remains blocked.** The original replay predated the
+**No live evaluation has been authorised.** The original replay predated the
 reviewed labels. The [subsequent comparison](development-outline-review.md#same-replies-reviewed-exteriors)
 found zero selectable corrections in 12 mismatches at 5 px and 19 at 2 px
-per review policy. The [next offline test](candidate-generation-failures.md#decision-for-step-3)
-targets independent support for the continuous wall on TP17202 south.
-More paths alone would not meet the [proposed threshold](../Phase-7-Outline-Candidate-Generation-and-Boundary-Reasoning.md#delivery-and-release-checks).
+per review policy. The [supplemental replay](real-world-correction.md)
+demonstrates one confirmed gain and records the remaining warnings.
+The [release checks](../Phase-7-Outline-Candidate-Generation-and-Boundary-Reasoning.md#delivery-and-release-checks)
+still require approval and a call cap before any model spend.
 
 ## What the comparison measures
 

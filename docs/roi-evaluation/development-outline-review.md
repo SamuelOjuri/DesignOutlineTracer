@@ -122,8 +122,10 @@ stretch availability is unavailable.
 **Decision.** Step 1 establishes the target. The [Step 2 investigation](candidate-generation-failures.md)
 found a continuous TP17202 south interpretation that matches both tolerances.
 It still lacks independent drawing support. Keep reference files and expected
-answers out of generation. The [paid evaluation threshold](../Phase-7-Outline-Candidate-Generation-and-Boundary-Reasoning.md#delivery-and-release-checks)
-remains unmet. No paid calls, live timing study or pilot activation occurred.
+answers out of generation. The December set alone did not demonstrate a
+gain. [Step 3](real-world-correction.md) subsequently demonstrated one on
+a separate November 251004 reply. No paid calls, live timing study or
+pilot activation occurred.
 
 ## Reproduce offline
 

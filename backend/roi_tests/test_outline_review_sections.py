@@ -2,10 +2,11 @@
 from math import cos, dist, radians, sin
 import unittest
 
+from backend.app.outline_review_dimensions import DimensionEvidence
 from backend.app.outline_review_geometry import audit_sections, reliable
 from backend.app.outline_review_graph import StrokeIndex
 from backend.app.outline_review_tools import OutlineReviewTools
-from test_outline_review_splice import proposal, strokes
+from test_outline_review_splice import proposal, ring, strokes
 from test_outline_review_tools import SIZE, STEP, batch, decide, finish, inspect, messages
 
 
@@ -132,3 +133,120 @@ class ReviewSectionTests(unittest.TestCase):
         deferred = review.finish(finish(decide(close, decision="defer")))
         self.assertFalse(deferred.proposals)
         self.assertEqual({issue.issue_id for issue in deferred.issues}, {s.section_id for s in review.issues})
+
+
+class FixedFlankTests(unittest.TestCase):
+    # The top and right are wrong. Only the two long adjoining lines are
+    # reliable. Separate parallel strokes make every side an audit risk.
+    fitted = ((220, 80), (400, 80), (400, 400), (80, 400), (80, 220), (220, 220))
+    target = ((220, 83), (397, 83), (397, 400), *fitted[3:])
+    parallel = (((140, 406), (350, 406)), ((214, 100), (214, 200)))
+
+    def setup_review(self, order=None, transform=lambda p: p, *, ink=None, policy="inner_parapet",
+                     stable=(2, 5), truncated=False):
+        path = order or self.fitted
+        roof = proposal(tuple(map(transform, path)))
+        fixed = {frozenset((self.fitted[i], self.fitted[(i+1) % len(self.fitted)])) for i in stable}
+        for i, edge in enumerate(roof.edges):
+            if frozenset((path[i], path[(i+1) % len(path)])) not in fixed:
+                edge.ambiguous, edge.source, edge.support = True, "unsupported", 0.
+        start, base = messages(roof)
+        start.outline.boundary_policy = base.boundary_policy = policy
+        if ink is None:
+            ink = strokes(*(tuple(map(transform, line)) for line in (self.target + self.target[:1], *self.parallel)))
+        return OutlineReviewTools(start, base, SIZE, strokes=ink, truncated=truncated)
+
+    def test_finite_refit_keeps_both_flank_lines_and_all_other_vertices(self):
+        for angle in (0, 23):
+            c, s = cos(radians(angle)), sin(radians(angle))
+
+            def rotate(p):
+                x, y = p[0]-250, p[1]-250
+                return (250+c*x-s*y, 250+s*x+c*y)
+
+            for order in orders(self.fitted):
+                with self.subTest(angle=angle, order=order):
+                    tools = self.setup_review(order, rotate)
+                    view = tools.initial_views()[0]
+                    self.assertIsNotNone(view.section.stops)
+                    self.assertCountEqual((i for section in tools.issues for i in section.disputed_edges), range(6))
+                    original, alternative = view.comparison.routes
+                    self.assertIsNone(alternative.rejection)
+                    self.assertEqual(alternative.kind, "parallel_face")
+                    self.assertEqual(alternative.assessment.face, "interior")
+                    self.assertFalse(alternative.edit.inferred_edges)
+                    self.assertEqual(alternative.assessment.changed_turns, 0)
+                    self.assertEqual(original.edit.points[0], alternative.edit.points[0])
+                    self.assertEqual(original.edit.points[-1], alternative.edit.points[-1])
+                    result = tools.finish(finish(decide(view, alternative)))
+                    self.assertEqual(result.status, "revised")
+                    self.assertEqual(sum(i.decision == "defer" for i in result.issues), 2)
+                    points = ring(result.proposals[0])
+                    self.assertEqual(len(points), 6)
+                    for point in self.target:
+                        self.assertLess(min(dist(rotate(point), p) for p in points), 1e-6)
+
+    def test_missing_clipped_or_ambiguous_support_cannot_move_a_corner(self):
+        target = self.target + self.target[:1]
+        clipped = strokes(target, *self.parallel)
+        clipped[1].end_clipped = True
+        # A second, stepped reading is real ink even though only the
+        # simpler route would satisfy the unchanged turn count.
+        recess = ((315, 83), (315, 88), (348, 88), (348, 83))
+        for case in (dict(stable=(2,)), dict(truncated=True), dict(ink=clipped),
+                     dict(ink=strokes(target[:2], target[2:], *self.parallel)),
+                     dict(ink=strokes(target, recess, *self.parallel))):
+            tools = self.setup_review(**case)
+            self.assertFalse(any(not r.original and not r.rejection for v in tools.initial_views()
+                                 for r in v.comparison.routes))
+        for policy in ("roof_deck", "outer_roof"):
+            self.assertFalse(any(s.stops for s in self.setup_review(policy=policy).issues))
+
+    def test_fully_drawn_route_must_move_inward_and_stay_within_one_snap(self):
+        # Each route has two exact joins. Even a small outward offset or
+        # two individually small offsets with too large a combined shift fail.
+        for top, right in ((77, 397), (83, 403), (85, 395)):
+            with self.subTest(top=top, right=right):
+                drawn = ((220, top), (right, top), (right, 400), *self.fitted[3:], (220, top))
+                tools = self.setup_review(ink=strokes(drawn, *self.parallel))
+                view = tools.initial_views()[0]
+                self.assertIsNotNone(view.section.stops)
+                self.assertFalse(view.comparison.truncated)
+                self.assertEqual(len(view.comparison.routes), 1)
+                self.assertTrue(view.comparison.routes[0].original)
+
+    def test_partial_or_stale_native_evidence_does_not_authorise_a_refit(self):
+        for failure in ("missing", "annotation", "incomplete", "short_flank"):
+            tools = self.setup_review()
+            section = tools.issues[0]
+            ink = strokes(self.target + self.target[:1], *self.parallel)
+            if failure == "short_flank":
+                # The graph can reach the stop, but no ink continues beyond it.
+                ink[2].end.x = 368
+            annotations = frozenset({"s1"}) if failure == "annotation" else frozenset()
+            if failure != "missing":
+                tools.add_coverage(section.section_id, tools.inspection_bounds(section, 0), ink,
+                                   DimensionEvidence(annotations, incomplete=failure == "incomplete"))
+            tools.local_evidence(ink, set(), statuses={section.section_id: "complete"})
+            view = tools.initial_views()[0]
+            self.assertEqual(len(view.comparison.routes), 1, failure)
+        tools = self.setup_review()
+        first = tools.initial_views()[0]
+        latest, = tools.execute(batch(inspect(first.section)))
+        self.assertFalse(tools.finish(finish(decide(first, first.comparison.routes[1]))).proposals)
+        option = latest.comparison.routes[1]
+        omitted = decide(latest, option, evidence_ids=list(option.required_evidence_ids[:-1]))
+        self.assertEqual(tools.finish(finish(omitted)).reason_code, "missing_transition_evidence")
+
+    def test_point_chain_cannot_bypass_a_second_connected_reading(self):
+        recessed = ((315, 83), (315, 88), (348, 88), (348, 83))
+        ink = strokes(self.target + self.target[:1], recessed, *self.parallel)
+        tools = self.setup_review(ink=ink)
+        view = tools.initial_views()[0]
+        self.assertIsNotNone(view.section.stops)
+        self.assertEqual(view.comparison.routes[0].rejection, "competing_boundary")
+        a, b = view.section.anchor_ids
+        ids = {target.point: target.point_id for target in view.snaps.targets}
+        chain = dict(section_id=view.section.section_id, point_ids=[a, *(ids[p] for p in self.target[:3]), b])
+        with self.assertRaisesRegex(ValueError, "unverified_review_chain"):
+            tools.execute(batch(dict(operation="preview_polyline", route=chain)))

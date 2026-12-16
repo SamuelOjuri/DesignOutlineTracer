@@ -12,7 +12,8 @@ both adjoining sides produces four corners and passes the whole-roof geometry
 check. It matches the reviewed stretch at both tolerances. The drawing still
 leaves the top join and the lower part of the wall unsupported, and the
 existing steps have real ink. The experiment therefore stays outside the
-menu. **Step 3 remains open.**
+menu. [Step 3](real-world-correction.md) subsequently demonstrated a
+supported correction on the 251004 terrace using a separate archived reply.
 
 ## Where the searches stopped
 

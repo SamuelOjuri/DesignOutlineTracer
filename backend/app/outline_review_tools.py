@@ -30,7 +30,7 @@ from .outline_review_boundary import BoundaryAssessment, assess_boundary
 from .outline_review_dimensions import DimensionEvidence, Measurement
 from .outline_review_geometry import (
     Bounds, DimensionWitness, Path, PathEvidence, Section, audit_sections, follows_faces,
-    identifier, inferred_routes, measure_path, path_kind, reliable, window,
+    identifier, inferred_routes, measure_path, path_kind, reliable, supports_fixed_flanks, window,
 )
 from .outline_review_graph import SnapTarget, StrokeGraph, StrokeIndex, build_graph
 from .outline_review_models import (
@@ -197,7 +197,8 @@ class OutlineReviewTools:
         self._index = StrokeIndex(self._strokes)
         self._originals = {p.id: p for p in self._validate([])}
         sections = audit_sections(self._key, self._proposals, self._bounds,
-                                  StrokeIndex(tuple(by_id.values())) if witnesses else self._index, witnesses)
+                                  StrokeIndex(tuple(by_id.values())) if witnesses else self._index,
+                                  witnesses, policy=request.boundary_policy)
         self.sections = {s.section_id: s for s in sections}
         self.issues = tuple(s for s in sections if s.kind == "issue")
         self._owners = {(s.proposal_id, i): s for s in self.issues for i in s.disputed_edges}
@@ -211,6 +212,10 @@ class OutlineReviewTools:
 
     def _outside(self, section):
         edges = self._originals[section.proposal_id].edges
+        if section.stops:
+            # The fixed portions outside the search are part of the two
+            # flanks themselves. Both must pass the original reliability test.
+            return edges[section.indices[0]], edges[section.indices[-2]]
         return edges[section.indices[0] - 1], edges[section.indices[-1]]
 
     def owner(self, section):
@@ -241,7 +246,7 @@ class OutlineReviewTools:
         regions = self._coverage.get(section.section_id, [])
         ids = set().union(*(ids for _, ids in regions))
         index = StrokeIndex([s for s in self._strokes if s.id in ids])
-        corridor = LineString(section.path).buffer(radius).intersection(box(*self._bounds))
+        corridor = LineString(section.graph_path).buffer(radius).intersection(box(*self._bounds))
         covered = union_all([box(*bounds) for bounds, _ in regions])
         return index, not covered.covers(corridor)
 
@@ -294,7 +299,7 @@ class OutlineReviewTools:
     def inspection_bounds(self, section: Section, context_px: int) -> Bounds:
         left, top, right, bottom = self._bounds
         # A zero-context request still needs enough width for the path corridor.
-        focus = section.path[1:2] if section.kind == "corner" else section.path
+        focus = section.path[1:2] if section.kind == "corner" else section.graph_path
         x, y, u, v = window(focus, max(5 * self._snap, context_px))
         return max(left, x), max(top, y), min(right, u), min(bottom, v)
 
@@ -309,7 +314,7 @@ class OutlineReviewTools:
         if detail == "high" and self._statuses and self._statuses.get(focus.section_id) != "complete":
             missing = True
         local = index.query(self.inspection_bounds(section, 0))
-        graph = build_graph(local, section.path, radius) if local else None
+        graph = build_graph(local, section.graph_path, radius) if local else None
         constructed = monotonic()
         losses = Counter()
         truncated = (self._truncated or focus.section_id in self._incomplete
@@ -349,10 +354,11 @@ class OutlineReviewTools:
         """Validate bounded proposals first. Rejections cannot crowd out valid options."""
         section, graph = view.section, view.graph
         errors = []
-        hypotheses = inferred_routes(section, view.index, [self._witnesses[w] for w in section.witness_ids],
-                                    graph.targets, 3 * self._snap, self._source, rejected=errors)
-        options = [(path, ()) for path in graph.paths() if path != section.path]
-        options.extend(islice(hypotheses, MAX_PATHS))
+        options = [(section.anchored(path), ()) for path in graph.paths() if path != section.graph_path]
+        if not section.stops:
+            hypotheses = inferred_routes(section, view.index, [self._witnesses[w] for w in section.witness_ids],
+                                        graph.targets, 3 * self._snap, self._source, rejected=errors)
+            options.extend(islice(hypotheses, MAX_PATHS))
         losses.update(errors)
         baseline = LineString(section.path)
         seen, considered = [baseline], []
@@ -386,6 +392,12 @@ class OutlineReviewTools:
 
         viable = [r for r in considered if not r.rejection]
         current = next(iter(view.routes.values()))
+        if section.stops and len(graph.paths()) > 1:
+            # A connected return or second face must not disappear just
+            # because the fixed-flank search only accepts same-turn edits.
+            losses["competing_boundary"] += 1
+            view.ambiguous_options = True
+            view.routes[current.candidate_id] = competing(current)
         if len(viable) > 1:
             view.ambiguous_options = True
             considered = [r if r.rejection else competing(r) for r in considered]
@@ -446,6 +458,7 @@ class OutlineReviewTools:
             received_strokes=received, received_clipped_ends=clipped,
             clipped_ends=sum(s.start_clipped + s.end_clipped for s in local),
             local_strokes=len(local), graph=graph.stats if graph else {}, limits=graph.limits if graph else (),
+            fixed_flank_stops=section.stops,
             targets_shown=len(snaps.targets), snap_display_limited=bool(graph and len(graph.targets) > MAX_TARGETS),
             losses=dict(losses), reasons=reasons, blocking_reason=reasons[0] if empty else None,
             focus_corner=section.indices[corner], focus_edge=section.indices[i],
@@ -475,9 +488,22 @@ class OutlineReviewTools:
                           len(view.routes) > 1 or bool(view.section.reasons), view.truncated, view.menu_limited)
 
     def _eligible(self, view: _View, path: Path) -> bool:
-        if view.graph is None or not view.graph.supports_path(path):
+        section = view.section
+        graph = view.graph
+        if graph is None:
             return False
-        endpoints = {t.point for t in view.graph.targets if not t.clipped and t.kind == "endpoint"}
+        local = path
+        if section.stops:
+            # Apply the same restrictions to point chains. Neither a free
+            # turn at a stop nor an unenumerated path can move a fixed line.
+            if len(graph.paths()) != 1 or graph.paths()[0][1:-1] != path[1:-1]:
+                return False
+            local = graph.paths()[0]
+            if not supports_fixed_flanks(section, local, view.index, self._snap, self._windings[section.proposal_id]):
+                return False
+        if not graph.supports_path(local):
+            return False
+        endpoints = {t.point for t in graph.targets if not t.clipped and t.kind == "endpoint"}
         return follows_faces(view.section.path, path, endpoints, self._snap * 5)
 
     def _route(self, view: _View, path: Path, *, original=False, inferred=()) -> Route:

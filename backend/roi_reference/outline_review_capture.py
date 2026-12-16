@@ -13,19 +13,21 @@ from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
+from backend.app import outline_geometry as g
 from backend.app.config import Settings
 from backend.app.errors import RoiError
 from backend.app.gemini import OUTLINE_SYSTEM_PROMPT, ProviderResult
 from backend.app.images import prepare_image
-from backend.app.outline_models import OutlineInput
+from backend.app.outline_models import OutlineInput, OutlineResponse
 from backend.app.outline_review_actions import FinishReview
-from backend.app.outline_review_models import OutlineReviewNeedsEvidence, OutlineReviewStart
+from backend.app.outline_review_models import OutlineReviewNeedsEvidence, OutlineReviewStart, ReviewTile
 from backend.app.outline_review_parser import parse_review_turn
-from backend.app.outline_service import OutlineService
+from backend.app.outline_review_service import OutlineReviewRunState
+from backend.app.outline_service import OutlineService, parse_model_outline
 from backend.app.service import RoiService, digest
 
 from .contracts import ReferenceError
-from .runner import write_json
+from .runner import read_bounded_json, write_json
 
 
 class ReviewTrace:
@@ -450,3 +452,97 @@ async def run_pair(case: dict, renderer, provider, directory: Path, settings: Se
         pair["base_captured_at"] = provider.metadata["captured_at"]
     write_json(directory / "pair.json", pair)
     return pair
+
+
+async def _review_archived(renderer, overview, request, base, key):
+    # The Phase 6 controller accepts v1 and has no diagnostic recorder.
+    diagnostics = "labels" in ReviewTile.model_fields
+    start = OutlineReviewStart(schema_version="outline-review-2" if diagnostics else "outline-review-1",
+                               request_id="review", upload_id="archive", outline=request)
+    trace = ReviewTrace(key, "B")
+    state = OutlineReviewRunState(start, base, renderer.png, overview, expires_at_ms=1,
+                                  max_calls=1, max_response_bytes=Settings().max_response_bytes,
+                                  **({"recorder": trace} if diagnostics else {}))
+    trials = OptionTrials(state) if diagnostics else None
+    views = []
+
+    async def choose(observation, images, *, final_only):
+        if not final_only:
+            raise ReferenceError("archive_requires_fixed_review")
+        if trials:
+            trials.observe(observation, trace)
+        views.extend(observation["views"])
+        return await ScriptedProvider({}, "").generate_outline_review(observation, images, final_only=True)
+
+    result = await state.advance("review", None, {}, choose)
+    if isinstance(result, OutlineReviewNeedsEvidence):
+        evidence, parts = renderer.evidence(result)
+        result = await state.advance(evidence.request_id, evidence, parts, choose)
+    if isinstance(result, OutlineReviewNeedsEvidence):
+        raise ReferenceError("unexpected_second_review_window")
+    if result.reason_code not in {"no_detected_risks", "path_selected", "unresolved_sections"}:
+        raise ReferenceError(f"archive_review_failed_{result.reason_code}")
+    if trials:
+        trials.run()
+    arm = _arm(base, result.status, result.reason_code, [], result.run.duration_ms, review=result)
+    arm["review_trace"] = trace.records()
+    arm["menus"] = [{k: v[k] for k in ("section_id", "indices", "truncated", "paths")} for v in views]
+    return arm
+
+
+async def replay_archive(case, directory, date):
+    """Refit archived raw replies in their original crop, without emulating a current model call."""
+    from .outline_benchmark import PRIVATE
+    from .outline_review_renderer import PdfJsRenderer
+
+    renderer = PdfJsRenderer(Path(case["document"]), case["source_sha256"], case["page_index"],
+                             case["roi_box"], directory)
+    image = prepare_image(renderer.png, Settings())
+    prepared = g.prepare_outline_crop(renderer.png, case["roi_box"])
+    common = dict(page_id=renderer.context.page_id, request_id="base", source_image_hash=image.source_hash,
+                  roi_revision=1, geometry_revision=0, boundary_policy=case["boundary_policy"])
+    request = OutlineInput(schema_version="outline-1", **common, vector_segments=renderer.vectors,
+                           roi=dict(id="region", revision=1, box_2d=case["roi_box"]))
+    rows = []
+    for file in sorted((PRIVATE / "captures" / case["case_id"]).glob("*.json")):
+        record = read_bounded_json(file)
+        if not record["captured_at"].startswith(date + "T"):
+            continue
+        if record["case_id"] != case["case_id"] or record["crop"] != prepared.crop:
+            raise ReferenceError("archive_crop_mismatch")
+        row = dict(capture=file.stem, captured_at=record["captured_at"], model=record["model"],
+                   metadata_sha256=sha256(file.read_bytes()).hexdigest())
+        rows.append(row)
+        if record.get("finish_reason") != "STOP":
+            row["failure"] = "incomplete_reply"
+            continue
+        raw = file.with_suffix(".txt").read_bytes()
+        row["reply_sha256"] = sha256(raw).hexdigest()
+        try:
+            reply = parse_model_outline(raw.decode("utf-8"), Settings().max_response_bytes)
+        except RoiError as error:
+            row["failure"] = error.code
+            continue
+        if reply.roi_too_tight:
+            row["failure"] = "roi_too_tight"
+            continue
+        polygons = [[p.model_dump() for p in polygon.points] for polygon in reply.polygons]
+        fit = g.refine_outline_polygons(renderer.png, case["roi_box"], prepared.crop, polygons, renderer.vectors,
+                                        source=prepared.source, cleanup="shapely", boundary_policy=request.boundary_policy)
+        base = OutlineResponse(**common, roi_id="region", roi_annotation_revision=1, crop=prepared.crop,
+                               status=fit["status"], warnings=fit["warnings"],
+                               proposals=[dict(id=f"outline_{i}", **p) for i, p in enumerate(fit["proposals"])],
+                               run=dict(model=record["model"], algorithm_version=g.ALGORITHM_VERSION,
+                                        prompt_version=record["prompt_version"], settings={}, duration_ms=0,
+                                        provider_attempts=0, cached=True))
+        row["base"] = base.model_dump()
+        row["A"] = _arm(base, base.status, base.status, [], 0)
+        row["B"] = await _review_archived(renderer, image.png, request, base, file.stem)
+    prepared.source.gray.close()
+    if not rows:
+        raise ReferenceError("missing_archive_captures")
+    return dict(case_id=case["case_id"], input_sha256=case["source_sha256"], page_sha256=image.source_hash,
+                render_version=renderer.context.render_version, paid_attempts=0, rows=rows,
+                request_sha256=sha256(request.model_dump_json().encode()).hexdigest(),
+                source_hashes={p.name: sha256(p.read_bytes()).hexdigest()
+                               for p in sorted(Path(g.__file__).parent.glob("outline*.py"))})

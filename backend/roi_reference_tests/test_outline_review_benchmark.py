@@ -1,5 +1,6 @@
 """End-to-end policy and artifact tests with synthetic first passes. No credentials or browser."""
 from contextlib import redirect_stdout
+from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO, StringIO
 import json
@@ -18,7 +19,7 @@ from backend.app.errors import RoiError
 from backend.app.gemini import ProviderResult
 from backend.app.models import PageContext
 from backend.app.outline_review_models import OutlineReviewContinue
-from backend.roi_reference import outline_review_benchmark as benchmark
+from backend.roi_reference import outline_review_archive as archive, outline_review_benchmark as benchmark
 from backend.roi_reference.__main__ import main
 from backend.roi_reference.contracts import ReferenceError
 from backend.roi_reference.outline_review_capture import CallBudget, ReviewTrace, ScriptedProvider, run_pair
@@ -118,6 +119,56 @@ class PairTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.settings = Settings(outline_review_enabled=True)
+
+    def test_archived_gain_needs_the_same_reply_empty_control_and_delivered_correction(self):
+        match = dict(arm="B", pair_id="first", stretch_id="wall", problem=True, initial=True, delivered=True)
+        report = dict(case_id="case", input_sha256="input", page_sha256="page", request_sha256="request",
+                      render_version="renderer", reference={}, rows=[
+                          dict(capture="first", reply_sha256="reply", base=dict(points=STEP),
+                               B=dict(menus=[dict(paths=[dict(original=True, rejection=None)])])),
+                          dict(capture="second", failure="malformed_output")],
+                      stretches={"5px": dict(labels_sha256="labels", rows=[match])})
+        control = deepcopy(report)
+        self.assertEqual(archive.compare(report, control), {"5px": [("first", "wall")]})
+        for field in ("initial", "delivered", "problem"):
+            with patch.dict(match, {field: False}):
+                self.assertEqual(archive.compare(report, control), {"5px": []})
+        for field in ("reply_sha256", "base"):
+            with patch.dict(control["rows"][0], {field: "changed"}):
+                with self.assertRaisesRegex(ReferenceError, "archive_first_pass_mismatch"):
+                    archive.compare(report, control)
+        with patch.dict(control["stretches"]["5px"], labels_sha256="changed"):
+            with self.assertRaisesRegex(ReferenceError, "archive_label_mismatch"):
+                archive.compare(report, control)
+        control["rows"][0]["B"]["menus"][0]["paths"].append(dict(original=False, rejection=None))
+        with self.assertRaisesRegex(ReferenceError, "archive_control_already_offered_options"):
+            archive.compare(report, control)
+
+    async def test_archive_reparses_saved_text_and_refuses_changed_crop_without_using_answers(self):
+        folder = self.root / "captures" / CASE["case_id"]
+        folder.mkdir(parents=True)
+        crop = dict(x=0, y=0, width=500, height=500, inference_width=500, inference_height=500)
+        meta = dict(case_id=CASE["case_id"], captured_at="2026-01-01T12:00", crop=crop, model="gemini-4-neon",
+                    prompt_version="old", finish_reason="STOP")
+        raw = await Provider().generate_with_context(b"", "", {}, b"")
+        for name, text in (("first", raw.text), ("second", "bad")):
+            (folder / f"{name}.json").write_text(json.dumps(meta))
+            (folder / f"{name}.txt").write_text(text)
+        with (patch("backend.roi_reference.outline_benchmark.PRIVATE", self.root),
+              patch("backend.roi_reference.outline_review_renderer.PdfJsRenderer", Renderer),
+              patch.object(archive, "reviewed_development_references") as references):
+            report = await archive.replay_archive(CASE, self.root, "2026-01-01")
+            self.assertEqual(report["paid_attempts"], 0)
+            first, second = report["rows"]
+            self.assertEqual(len(first["A"]["rings"][0]), 8)
+            self.assertTrue(first["B"]["menus"])
+            self.assertEqual(first["A"]["rings"], first["B"]["rings"])
+            self.assertEqual(second["failure"], "malformed_output")
+            crop["width"] -= 1
+            (folder / "first.json").write_text(json.dumps(meta))
+            with self.assertRaisesRegex(ReferenceError, "archive_crop_mismatch"):
+                await archive.replay_archive(CASE, self.root, "2026-01-01")
+            references.assert_not_called()
 
     async def test_fixed_agent_and_preplanned_diagnostic_share_one_proposal_and_the_exact_menu(self):
         provider = Provider()

@@ -187,11 +187,13 @@ The 12 scripted development replays exposed a limitation in the available routes
 
 **Phase 7 offline implementation · 15 December 2026.** The [section audit and bounded search](Phase-7-Outline-Candidate-Generation-and-Boundary-Reasoning.md) now separate edit permissions from close-ups. Each option reports support at both joins, changes of face, inferred lengths and any verified measurements. The service checks cited evidence again on selection and protects supported returns during point-chain previews. The optional Step 3 calibration uses `outline-review-2`. Existing v1 operations remain readable.
 
-The [checkpoint replays](roi-evaluation/outline-review-benchmark.md#phase-7-replay-results) explain the empty menus and clear the dense graph limits. The final evidence checks retained all 12 originals. No designer-confirmed improvement in correct-path availability has been demonstrated. Continue offline and keep both pilot switches off.
+The [checkpoint replays](roi-evaluation/outline-review-benchmark.md#phase-7-replay-results) explain the empty menus and clear the dense graph limits. The final evidence checks retained all 12 December originals. Continue offline and keep both pilot switches off.
 
 **Step 1 · 16 December 2026.** The [development review](roi-evaluation/development-outline-review.md) records Sam's sign-off on the four exteriors, the revised TP17221 registration and both tolerance checks. The same replies scored 93.05% boundary F1 at 5 px and 73.06% at 2 px. Phase 7 still offered no correct selectable change.
 
 **Step 2 · 16 December 2026.** The [candidate failure investigation](roi-evaluation/candidate-generation-failures.md) found zero correct alternatives among eight rejections. All 42 follow-ups left the searches unchanged. A separate TP17202 south projection passes geometry in run 3 and matches at both tolerances. Step 3 requires independent drawing evidence before this can become a selectable correction.
+
+**Step 3 · 16 December 2026.** The [real-world correction](roi-evaluation/real-world-correction.md) demonstrates one newly selectable, designer-confirmed stretch on the 251004 terrace. A separate November reply supplied two reliable wall lines. The corrected ASHP head passed isolated and final validation at both scoring tolerances. The west end still needs review. The original 12 December pairs stayed unchanged, including all three TP17221 west returns. This scripted result establishes path availability only. Live evaluation requires separate authorisation.
 
 ## 6. Benchmark design
 

@@ -5,7 +5,7 @@ They never move a vertex or increase the verifier's movement allowance.
 """
 from dataclasses import dataclass
 from hashlib import sha256
-from math import fsum
+from math import dist, fsum
 from typing import Sequence
 
 from shapely.geometry import LineString
@@ -53,6 +53,18 @@ class Section:
     impact_px2: float
     witness_ids: tuple[str, ...]
     context_edges: tuple[int, ...] = ()  # Read-only parent, never an additional decision.
+    # Optional graph limits on two independently reliable, fixed lines. These
+    # are interior points of the fitted sides, never new polygon vertices.
+    stops: tuple[Point, Point] | None = None
+
+    @property
+    def graph_path(self) -> Path:
+        if not self.stops:
+            return self.path
+        return (self.stops[0], *self.path[1:-1], self.stops[1])
+
+    def anchored(self, local: Path) -> Path:
+        return (self.path[0], *local[1:-1], self.path[-1])
 
     @property
     def span(self) -> ReviewSpan:
@@ -231,8 +243,73 @@ def _partition(run, points, proposal, marked, impact):
             yield core, core, False
 
 
+def _along(a, b, distance):
+    axis = g._line(a, b)[0]
+    return a[0] + distance * axis[0], a[1] + distance * axis[1]
+
+
+def _fixed_flanks(points, edges, marked, index, radius):
+    """Localise a circular warning between two verified, straight wall runs.
+
+    Only the terminations of those runs may change. Pin their far corners
+    and all but one radius of each run. Check the retained portions again
+    against the complete native window before permitting any route.
+    """
+    stable = [i for i, edge in enumerate(edges) if reliable(edge)]
+    if (len(stable) != 2 or any(edges[i].source != "vector" for i in stable)
+            or any(m & {"short_return", "face_change", "dimension_conflict"} for m in marked)):
+        return
+    winding = 1 if g._area(points) > 0 else -1
+    choices = []
+    for left, right in (stable, stable[::-1]):
+        count = (right - left) % len(points) + 1
+        if count not in (3, 4) or count >= len(points) - 1:
+            continue
+        span = tuple((left + j) % len(points) for j in range(count))
+        path = tuple(points[i] for i in (*span, (right + 1) % len(points)))
+        if (not any("unsupported" in marked[i] for i in span[1:-1])
+                or min(map(dist, path, path[1:])) <= 2 * radius):
+            continue
+        # Do not move a re-entrant corner or a shallow bend. For an
+        # inward offset, each affected join must be an exterior turn.
+        if any(winding * g._cross(a, b, c) < .5 * dist(a, b) * dist(b, c)
+               for a, b, c in zip(path, path[1:], path[2:])):
+            continue
+        arms = ((path[1], path[0]), (path[-2], path[-1]))
+        stops = tuple(_along(a, b, radius) for a, b in arms)
+        if all(_supported(stop, _along(a, b, 2 * radius), index)
+               for stop, (a, b) in zip(stops, arms)):
+            length = fsum(map(dist, path[1:-1], path[2:-1]))
+            choices.append(((-round(length, 6), min(path, path[::-1])), span, stops))
+    if choices:
+        _, span, stops = min(choices)
+        return span, stops
+
+
+def supports_fixed_flanks(section: Section, path: Path, index: StrokeIndex, snap: float, winding: int) -> bool:
+    """Require an inward, fully drawn refit with the same sequence of turns."""
+    original = section.path
+    if (not section.stops or len(path) != len(original) or (path[0], path[-1]) != section.stops
+            or max(map(dist, path, section.graph_path)) > snap):
+        return False
+    for a, b, p in ((original[1], original[0], path[1]), (original[-2], original[-1], path[-2])):
+        if abs(g._cross(a, b, p)) > g.EPS * dist(a, b):
+            return False
+    for i in range(1, len(path) - 2):
+        a, b = original[i:i+2]
+        axis, normal, offset = g._line(a, b)
+        if (_dot(axis, g._line(*path[i:i+2])[0]) < .99999
+                or any(winding * (_dot(normal, p) - offset) < -g.EPS for p in path[i:i+2])):
+            return False
+    # Require ink across both stops, including the unchanged side of each
+    # stop. The audit vectors alone cannot authorise an edit.
+    full = (_along(original[1], original[0], 2 * dist(original[1], path[0])), *path,
+            _along(original[-2], original[-1], 2 * dist(original[-2], path[-1])))
+    return all(_supported(a, b, index) for a, b in zip(full, full[1:]))
+
+
 def audit_sections(scope: str, proposals: Sequence[OutlineProposal], bounds: Bounds, index: StrokeIndex,
-                   witnesses: Sequence[DimensionWitness] = ()) -> tuple[Section, ...]:
+                   witnesses: Sequence[DimensionWitness] = (), *, policy="inner_parapet") -> tuple[Section, ...]:
     """Rank whole issues first, followed by addressable individual edges and corners."""
     issues, singles = [], []
     snap = g._max_shift(bounds)
@@ -271,7 +348,7 @@ def audit_sections(scope: str, proposals: Sequence[OutlineProposal], bounds: Bou
                     reasons.add("dimension_conflict")
             impact.append(lengths[i] * max(snap, separation, (1 - edge.support) * radius))
 
-        def section(kind, edges, reasons, score=0., disputed=None, context=()):
+        def section(kind, edges, reasons, score=0., disputed=None, context=(), stops=None):
             vertices = (*edges, (edges[-1] + 1) % n)
             path = tuple(points[i] for i in vertices)
             key = tuple(sorted(tuple(sorted(pairs[i])) for i in disputed or edges))
@@ -279,9 +356,19 @@ def audit_sections(scope: str, proposals: Sequence[OutlineProposal], bounds: Bou
             return Section(sid, proposal.id, kind, vertices, disputed or edges, path,
                            (corners[vertices[0]], corners[vertices[-1]]),
                            tuple(sorted(reasons)), score, tuple(sorted({w for i in edges for w in witness_ids[i]})),
-                           context)
+                           context, stops)
 
         for run in _risk_groups(marked, points, proposal):
+            fixed = policy == "inner_parapet" and len(run) == n and all(marked) and _fixed_flanks(
+                points, proposal.edges, marked, index, radius)
+            if fixed:
+                span, stops = fixed
+                reasons = set.union(*(marked[i] for i in span))
+                issues.append(section("issue", span, reasons, fsum(impact[i] for i in span), span, run, stops))
+                for i in run:
+                    if i not in span:
+                        issues.append(section("issue", (i,), marked[i] | {"unstable_anchors"}, impact[i], (i,), run))
+                continue
             for span, owned, editable in _partition(run, points, proposal, marked, impact):
                 reasons = set.union(*(marked[i] for i in owned))
                 if not editable:

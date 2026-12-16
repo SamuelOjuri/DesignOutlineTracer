@@ -1,6 +1,6 @@
 # Phase 7 · Roof outline candidate generation and boundary reasoning
 
-**Offline implementation · 15 December 2026 · New Build, Step 3 · Pilot off**
+**Offline implementation · Updated 16 December 2026 · New Build, Step 3 · Pilot off**
 
 Part of the [agentic roof outline review plan](Agentic-Roof-Outline-Review-Implementation-Plan.md).
 The [Phase 6 benchmark](roi-evaluation/outline-review-benchmark.md) supplies the baseline.
@@ -9,10 +9,11 @@ The [Phase 6 benchmark](roi-evaluation/outline-review-benchmark.md) supplies the
 
 The [checkpoint results](roi-evaluation/outline-review-benchmark.md#phase-7-replay-results)
 cover instrumentation, local sections, bounded routing and the final evidence
-checks on the same 12 saved replies. Synthetic tests demonstrate a supported
-correction and preservation of genuine returns. In the development drawings,
-the final reviewer still deferred on every run. The proposed threshold for
-paid evaluation remains unmet.
+checks on the same 12 December replies. All retained their original outlines.
+A separate [Step 3 replay](roi-evaluation/real-world-correction.md) demonstrates
+one real, selectable improvement over Phase 6 on a previously recorded
+251004 first pass. The designer confirmed the target exterior. Selection
+was scripted. Paid evaluation and pilot activation remain separate decisions.
 
 - [Boundary checks](../backend/app/outline_review_boundary.py) assess each
   join and transition, including [point-chain attempts](../backend/roi_tests/test_outline_review_service.py).
@@ -35,6 +36,13 @@ paid evaluation remains unmet.
   them. A separate four-corner projection passes geometry on TP17202 south
   run 3. Independent support for the missing wall and top join is still
   required before a designer can select it.
+- For an inner parapet with risks around the entire ring, the
+  [section audit](../backend/app/outline_review_geometry.py) can now use
+  retained portions of two reliable vector walls as anchors. The
+  [review tools](../backend/app/outline_review_tools.py) require one fully
+  supported local route, fixed adjoining lines, inward movement within a
+  single snap and the same turn sequence. A competing connected return
+  blocks both menu and point-chain changes. The remaining risks stay visible.
 
 ## What should change for a designer
 
