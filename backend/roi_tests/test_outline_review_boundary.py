@@ -8,6 +8,79 @@ from test_outline_review_tools import FLAT, SIZE, STEP, batch, decide, finish, i
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_connector_at_a_through_wall_requires_a_designer_check(self):
+        single = (FLAT[0], (297, 100), (297, 130), (300, 130), *FLAT[2:])
+        for shape, through in ((STEP, ((296, 130), (296, 180))),
+                               (single, ((300, 110), (300, 160)))):
+            for order in (shape, shape[::-1]):
+                with self.subTest(order=order):
+                    review = tools_for(order, extra=(through,))
+                    view, = review.initial_views()
+                    original, = view.comparison.routes
+                    self.assertEqual(original.rejection, "ambiguous_return")
+                    self.assertTrue(all(t["support"] == "drawn" for t in original.assessment.transitions))
+                    result = review.finish(finish(decide(view)))
+                    self.assertEqual(result.status, "inconclusive")
+                    self.assertEqual(result.issues[0].decision, "defer")
+                    self.assertIn("continues past", result.issues[0].explanation)
+                    self.assertFalse(result.proposals)
+
+    def test_genuine_return_survives_registration_noise_and_detached_lines(self):
+        for extra in ((), (((296, 139.6), (296, 180)),), (((296, 120), (296, 139)),)):
+            review = tools_for(extra=extra)
+            view, = review.initial_views()
+            self.assertEqual(review.finish(finish(decide(view))).reason_code, "original_supported")
+
+    def test_new_return_with_through_line_cannot_be_selected_or_previewed_as_safe(self):
+        ink = strokes(STEP + STEP[:1], ((296, 130), (296, 180)))
+        review = OutlineReviewTools(*messages(proposal(FLAT)), SIZE, strokes=ink)
+        view, = review.initial_views()
+        _, step = view.comparison.routes
+        self.assertEqual(step.assessment.transitions[0]["wall_continues_at"], ["end"])
+        a, b = view.section.anchor_ids
+        points = {t.point: t.point_id for t in view.snaps.targets}
+        chain = dict(section_id=view.section.section_id, point_ids=[a, *(points[p] for p in STEP[1:-1]), b])
+        preview, = review.execute(batch(dict(operation="preview_polyline", route=chain)))
+        for route in (step, preview.route):
+            self.assertEqual(route.rejection, "ambiguous_return")
+            self.assertIsNone(route.draft)
+            self.assertEqual(review.finish(finish(decide(view, route))).reason_code, "ambiguous_return")
+
+    def test_parallel_refit_cannot_introduce_a_link_at_a_fixed_anchor(self):
+        for order in (FLAT, FLAT[::-1]):
+            review = OutlineReviewTools(*messages(proposal(order)), SIZE)
+            edge = next(s for s in review.sections.values() if s.kind == "edge" and set(s.path) == set(FLAT[:2]))
+            # Fully drawn offset, unsupported original, both corners outside the editable span.
+            review.local_evidence(strokes((FLAT[0], (100, 98), (300, 98), FLAT[1])), set())
+            view, = review.execute(batch(inspect(edge)))
+            original, alternate = view.comparison.routes
+            self.assertEqual(original.rejection, "unsupported_original")
+            self.assertEqual((alternate.kind, alternate.rejection), ("parallel_face", "competing_boundary"))
+            result = review.finish(finish(decide(view, alternate)))
+            self.assertEqual(result.reason_code, "competing_boundary")
+            self.assertFalse(result.proposals)
+
+    def test_original_joins_are_optional_and_scoped_to_current_view(self):
+        review = tools_for()
+        first, = review.initial_views()
+        other = next(s for s in review.sections.values() if s.kind == "edge" and s.indices == (7, 0))
+        separate, latest = review.execute(batch(inspect(other), inspect(first.section)))
+
+        def joins(view):
+            return [j["evidence_id"] for j in view.comparison.routes[0].assessment.joins]
+
+        required = decide(latest)["evidence_ids"]
+        self.assertTrue(set(required).isdisjoint(joins(latest)))
+        for ids in (required, required + joins(latest)):
+            self.assertEqual(review.finish(finish(decide(latest, evidence_ids=ids))).reason_code, "original_supported")
+        decision = decide(latest, decision="defer", evidence_ids=joins(latest))
+        self.assertEqual(review.finish(finish(decision)).reason_code, "unresolved_sections")
+        for ids in (joins(first), joins(separate), ["join_fabricated"]):
+            result = review.finish(finish(dict(decision, evidence_ids=ids)))
+            self.assertEqual(result.reason_code, "unknown_review_evidence")
+        missing = decide(latest, evidence_ids=[latest.view_id, *joins(latest)])
+        self.assertEqual(review.finish(finish(missing)).reason_code, "missing_transition_evidence")
+
     def test_ambiguous_returns_survive_selection_keep_and_point_chain(self):
         records = []
         review = tools_for(extra=(FLAT[1:3],), recorder=records.append)

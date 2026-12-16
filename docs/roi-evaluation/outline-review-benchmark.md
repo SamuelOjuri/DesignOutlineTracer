@@ -1,7 +1,19 @@
 # Paired roof outline review benchmark
 
-**16 December 2026 · Pilot off.** The development replay tests path availability. No fresh model
-decisions, live costs or designer approval times have been measured.
+**16 December 2026 · Step 4 complete on development drawings · Pilot off.**
+The [supervised live comparison](supervised-live-outline-review.md) used 42
+of 48 authorised Gemini attempts across 12 fresh pairs. Adaptive review
+returned the original in every pair and endorsed the incorrect TP17202 south
+steps three times without a warning. Fixed review made one change that
+reduced accuracy. Neither corrected a confirmed error. Actual USD cost and
+designer time remain unknown.
+
+The [offline replay after fixes](supervised-live-outline-review.md#offline-check-after-the-fixes)
+reused all 24 reviewer replies. It blocked the TP17221 change and the
+TP17202 confirmations, recovered native evidence in all eight follow-ups
+and delivered no new correction. The stretch scorer now reports
+`deliberate_deferral` separately. A validation failure or an omitted issue
+can warn a designer without earning judgement credit.
 
 **Step 1 complete.** The [reviewed development exteriors and comparisons](development-outline-review.md)
 cover all four regions. Against the same 12 first passes, boundary F1 is
@@ -137,13 +149,15 @@ turns at 2 px and no missing components. In the [synthetic cases](../../backend/
 visible evidence permitted a false step to be replaced, and even one
 surviving connector prevented its removal. Ambiguous inputs still deferred.
 
-**No live evaluation has been authorised.** The original replay predated the
+**These results are scripted.** The original replay predated the
 reviewed labels. The [subsequent comparison](development-outline-review.md#same-replies-reviewed-exteriors)
 found zero selectable corrections in 12 mismatches at 5 px and 19 at 2 px
 per review policy. The [supplemental replay](real-world-correction.md)
 demonstrates one confirmed gain and records the remaining warnings.
 The [release checks](../Phase-7-Outline-Candidate-Generation-and-Boundary-Reasoning.md#delivery-and-release-checks)
-still require approval and a call cap before any model spend.
+require separate approval and a call cap for live work. The subsequent
+[Step 4 run](supervised-live-outline-review.md) covered only the four
+reviewed development regions.
 
 ## What the comparison measures
 
@@ -298,7 +312,8 @@ reference or a pilot.
 
 ## Validation pack and held-out cases
 
-The supplied pack contains **10 jobs**. All input SHA-256 hashes matched.
+The supplied pack contains **10 jobs**. The Step 4 metadata audit rechecked
+all input SHA-256 hashes and found no mismatch.
 Eight jobs await review and two are reference-only. Among the eight, three
 have marked scope, one depicts an existing scheme and four have no confirmed
 blind designation. No job was promoted, sent to a provider or scored. The

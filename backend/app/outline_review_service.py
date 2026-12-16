@@ -123,8 +123,9 @@ class OutlineReviewRunState:
                      tool_actions=0, initial_views=0, additional_views=0),
         )
 
-    def _window(self, section: Section, context: int, *, high: bool = False) -> ReviewTileRequest:
-        left, top, right, bottom = self.tools.inspection_bounds(section, context)
+    def _window(self, section: Section, context: int, *, high: bool = False,
+                cover_owner: bool = False) -> ReviewTileRequest:
+        left, top, right, bottom = self.tools.inspection_bounds(section, context, cover_owner=cover_owner)
         # Initial windows recover locally filtered PDF strokes, including
         # short connectors missing from the length-limited first-pass list.
         # Keep the 1536 px render in reserve for a model-chosen closer look.
@@ -264,6 +265,11 @@ class OutlineReviewRunState:
             elif previous := self._views.get(window[0]):
                 if previous["source_bounds"] == window[1]:
                     raise ValueError("repeated_review_window")
+            else:
+                # A first source-resolution look still needs native ink for
+                # both joins. Cover the entire owner even for a corner zoom.
+                # The focus ID and requested image window stay unchanged.
+                requests.append(self._window(section, action.context_px, cover_owner=True))
         return requests
 
     async def advance(self, request_id: str, evidence: OutlineReviewContinue | None,

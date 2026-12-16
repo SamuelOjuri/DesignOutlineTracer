@@ -158,7 +158,7 @@ class StretchTests(unittest.TestCase):
         self.current = self.pair["arms"]["C"]
         self.trace = dict(proposal_id="p", disputed_edges=[2], skipped=False, initial=True, latest=True,
                           bounds=[0, 0, 10, 10],
-                          quality="vector", decision_result=dict(decision="defer", candidate_id=None,
+                          quality="vector", decision_result=dict(decision="defer", submitted=True, candidate_id=None,
                                                                  validation_failure=None),
                           candidates=[])
 
@@ -177,6 +177,24 @@ class StretchTests(unittest.TestCase):
         self.assertEqual(row["unflagged"], 0)
         self.label.update(classification="uncertain", acceptable=[])
         self.assertEqual(self.summary()["justified_deferral"], 1)
+
+    def test_failed_or_omitted_decisions_warn_without_earning_deferral_credit(self):
+        self.current["review_trace"] = [self.trace]
+        decision = self.trace["decision_result"]
+        for submitted, failure in ((True, "unknown_review_evidence"), (False, None)):
+            decision.update(submitted=submitted, validation_failure=failure)
+            self.assertEqual(self.summary()["unflagged"], 0)
+            self.assertEqual(self.summary()["deliberate_deferral"], 0)
+        self.label.update(classification="uncertain", acceptable=[])
+        self.assertEqual(self.summary()["justified_deferral"], 0)
+        # An older capture still distinguishes delivered warnings from an invalid turn.
+        del decision["submitted"]
+        decision["issue_id"] = "join"
+        self.current.update(reason_code="unresolved_sections", issues=[
+            dict(issue_id="join", decision="defer", reason_code="missing_join")])
+        self.assertEqual(self.summary()["justified_deferral"], 1)
+        self.current["reason_code"] = "invalid_review_action"
+        self.assertEqual(self.summary()["justified_deferral"], 0)
 
     def test_individual_availability_and_batch_failure_across_winding_and_vertex_zero(self):
         self.trace["candidates"].append(dict(original=False, rejection=None, candidate_id="s",

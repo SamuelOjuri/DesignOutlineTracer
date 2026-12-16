@@ -1,6 +1,6 @@
 # Phase 7 · Roof outline candidate generation and boundary reasoning
 
-**Offline implementation · Updated 16 December 2026 · New Build, Step 3 · Pilot off**
+**Development evaluation · Updated 16 December 2026 · New Build, Step 3 · Pilot off**
 
 Part of the [agentic roof outline review plan](Agentic-Roof-Outline-Review-Implementation-Plan.md).
 The [Phase 6 benchmark](roi-evaluation/outline-review-benchmark.md) supplies the baseline.
@@ -13,7 +13,21 @@ checks on the same 12 December replies. All retained their original outlines.
 A separate [Step 3 replay](roi-evaluation/real-world-correction.md) demonstrates
 one real, selectable improvement over Phase 6 on a previously recorded
 251004 first pass. The designer confirmed the target exterior. Selection
-was scripted. Paid evaluation and pilot activation remain separate decisions.
+was scripted.
+
+The [Step 4 live comparison](roi-evaluation/supervised-live-outline-review.md)
+used 42 of 48 authorised attempts. Adaptive review found no new alternative
+in eight extra views. Both reviewers selected the same inaccurate TP17221
+path. Only fixed review delivered it. The agent also retained the incorrect
+TP17202 south steps without a warning in three of three runs. This fails
+the ambiguity check in 7.5. The held-out pack remains untouched by inference.
+
+The [offline replay of those decisions](roi-evaluation/supervised-live-outline-review.md#offline-check-after-the-fixes)
+now flags a connector where a wall continues past a turn and rejects a
+parallel shift that changes direction at a fixed anchor. Both reviewers
+retain all 12 originals with unresolved sections. The eight additional
+inspections now have complete native coverage, but the anchors remain
+unstable. A new live run would be needed to measure model behaviour.
 
 - [Boundary checks](../backend/app/outline_review_boundary.py) assess each
   join and transition, including [point-chain attempts](../backend/roi_tests/test_outline_review_service.py).
@@ -29,8 +43,8 @@ was scripted. Paid evaluation and pilot activation remain separate decisions.
   [16 December review](roi-evaluation/development-outline-review.md)
   records designer sign-off on all four development exteriors. At PDF.js
   scale 2 the reviewers offered a correct alternative for 0 of 12 mismatches
-  at 5 px and 0 of 19 at 2 px. Harm under real edits and time to correct
-  approval remain unmeasured.
+  at 5 px and 0 of 19 at 2 px on the December replay. The live evaluation
+  measures offered geometry. Time to correct approval remains unmeasured.
 - The [Step 2 investigation](roi-evaluation/candidate-generation-failures.md)
   traced all eight rejected alternatives and found no correct path among
   them. A separate four-corner projection passes geometry on TP17202 south

@@ -195,6 +195,10 @@ The [checkpoint replays](roi-evaluation/outline-review-benchmark.md#phase-7-repl
 
 **Step 3 · 16 December 2026.** The [real-world correction](roi-evaluation/real-world-correction.md) demonstrates one newly selectable, designer-confirmed stretch on the 251004 terrace. A separate November reply supplied two reliable wall lines. The corrected ASHP head passed isolated and final validation at both scoring tolerances. The west end still needs review. The original 12 December pairs stayed unchanged, including all three TP17221 west returns. This scripted result establishes path availability only. Live evaluation requires separate authorisation.
 
+**Step 4 · 16 December 2026.** The [supervised live evaluation](roi-evaluation/supervised-live-outline-review.md) compared A, B and C on 12 fresh development pairs using 42 of 48 authorised attempts. Neither reviewer delivered a confirmed fix. B worsened one TP17221 perimeter. C retained every original and endorsed the incorrect TP17202 south returns without a warning on all three runs. Machine p95 was 24.91 s for A, 41.93 s for B and 57.73 s for C. The ambiguity check failed. Keep both switches off and investigate the decisions offline before a held-out evaluation.
+
+**Step 4 follow-up · Offline.** The [replay after fixes](roi-evaluation/supervised-live-outline-review.md#offline-check-after-the-fixes) verified the same 24 reviewer replies with current-view citation checks and new boundary safeguards. The service flagged every measured mismatch and prevented the harmful edit. It offered zero confirmed corrections. Keep the pilot off while candidate availability remains unresolved.
+
 ## 6. Benchmark design
 
 ### Three paired comparisons

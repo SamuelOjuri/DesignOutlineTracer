@@ -78,11 +78,14 @@ class ToolBatch(ReviewScope):
     actions: Annotated[list[ToolAction], Field(min_length=1, max_length=8)]
 
 
+MAX_EXPLANATION_CHARS = 500
+
+
 class IssueDecision(Contract):
     issue_id: Identifier
     decision: Literal["keep", "select", "defer"]
     reason_code: Identifier
-    explanation: Annotated[str, Field(min_length=1, max_length=500, pattern=r"\S")]
+    explanation: Annotated[str, Field(min_length=1, max_length=MAX_EXPLANATION_CHARS, pattern=r"\S")]
     evidence_ids: Annotated[list[Identifier], Field(max_length=32), AfterValidator(_unique)]
 
     @model_validator(mode="after")

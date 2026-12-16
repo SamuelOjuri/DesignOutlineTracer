@@ -9,6 +9,29 @@ from test_outline_review_actions import FINISH, INSPECT, SCOPE, SELECT
 
 
 class ReviewParserTests(unittest.TestCase):
+    def test_overlong_prose_recovery_is_limited_to_deferral_only_batches(self):
+        defer = dict(SELECT, decision="defer", explanation="x" * 535)
+        del defer["candidate_id"]
+
+        def parse(*decisions, last=True, limit=4096):
+            result = ProviderResult(json.dumps(dict(FINISH, decisions=decisions)))
+            return parse_review_turn(result, final_only=last, max_bytes=limit)
+
+        for last in (True, False):
+            valid = dict(defer, explanation="x" * 500)
+            self.assertEqual(parse(valid, last=last).decisions[0].model_dump(), valid)
+            decision, = parse(defer, last=last).decisions
+            self.assertEqual(decision.decision, "defer")
+            self.assertIn("both joins", decision.explanation)
+            self.assertEqual(decision.evidence_ids, defer["evidence_ids"])
+        for batch in ([dict(defer, decision="keep")], [dict(SELECT, explanation="x" * 501)],
+                      [defer, dict(SELECT, issue_id="other")], [dict(defer, explanation=" " * 501)],
+                      [dict(defer, evidence_ids=["id", "id"])], [dict(defer, candidate_id="extra")]):
+            with self.assertRaisesRegex(RoiError, "malformed_output"):
+                parse(*batch)
+        with self.assertRaisesRegex(RoiError, "response_too_large"):
+            parse(defer, limit=512)
+
     def test_accept_one_complete_turn_and_restrict_last_turn(self):
         batch = ProviderResult(json.dumps(dict(SCOPE, actions=[INSPECT])))
         finish = ProviderResult(json.dumps(FINISH))

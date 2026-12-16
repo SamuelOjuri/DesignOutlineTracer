@@ -14,6 +14,7 @@ from . import outline_geometry as g
 from .outline_review_geometry import (
     Path, _coverage, _dot, identifier, matches_witness, measure_path,
 )
+from .outline_review_graph import segment
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,29 @@ def _connectors(path, radius):
         if (dist(path[i], path[i+1]) <= radius and _dot(axes[i-1], axes[i+1]) > .99
                 and max(abs(_dot(axes[i], axes[j])) for j in (i-1, i+1)) < .18):
             yield i
+
+
+def _continues_past(a, corner, index):
+    """A transverse link on a through-line can indicate an abutment.
+
+    Require one incident stroke spanning the join, allowing the same half
+    pixel of registration noise as the finite coverage test. A detached
+    continuation or an unrelated crossing does not count.
+    """
+    axis = g._line(a, corner)[0]
+    end = _dot(axis, corner)
+    return any(hi - lo > .5 and max(_dot(axis, p) for p in segment(stroke)) > end + .5
+               for lo, hi, stroke in _coverage(a, corner, index))
+
+
+def _turns_at_anchor(original, path):
+    """A parallel refit needs both joining turns inside the editable span."""
+    for i, j in ((0, 1), (-1, -2)):
+        before = g._line(original[i], original[j])[0]
+        after = g._line(path[i], path[j])[0]
+        if _dot(before, after) < .995:
+            return True
+    return False
 
 
 def _offsets(original, path, winding, radius):
@@ -121,17 +145,29 @@ def assess_boundary(view, candidate_id, path: Path, evidence, inferred, original
             a, b = points[i:i+2]
             if action == "remove" and shape.covers(LineString((a, b))):
                 continue
-            if action == "add" and (a, b) in pairwise(original):
-                continue
+            through = []
+            change = action
+            if action != "remove":
+                if _continues_past(points[i-1], a, index):
+                    through.append("start")
+                if _continues_past(points[i+2], b, index):
+                    through.append("end")
+                # An edit elsewhere cannot certify an unchanged disputed turn.
+                if action == "add" and (a, b) in pairwise(original):
+                    if not through:
+                        continue
+                    change = "retain"
             support = _ink(a, b, index, raster)
-            ref = identifier("transition", candidate_id, action, i)
-            transitions.append(dict(action=action, edge=i, support=support, evidence_id=ref,
+            ref = identifier("transition", candidate_id, change, i)
+            transitions.append(dict(action=change, edge=i, support=support, evidence_id=ref, wall_continues_at=through,
                                     stroke_ids=measure_path((a, b), index).stroke_ids[:4]))
             required.append(ref)
-            if action == "remove" and support != "missing":
+            if change == "remove" and support != "missing":
                 rejection = rejection or "supported_return"
-            if action in ("add", "retain") and support not in ("drawn", "raster"):
+            if change in ("add", "retain") and support not in ("drawn", "raster"):
                 rejection = rejection or "missing_connector"
+            if through:
+                rejection = rejection or "ambiguous_return"
 
     face = "original" if unchanged else "connected"
     if unchanged:
@@ -144,6 +180,10 @@ def assess_boundary(view, candidate_id, path: Path, evidence, inferred, original
             face = "interior" if offsets == {1} else "exterior" if offsets == {-1} else "mixed"
         if len(offsets) > 1:
             rejection = rejection or "switches_faces"
+        if offsets and _turns_at_anchor(original, path):
+            # A short transverse link can turn a locked corner into a point
+            # on the adjoining wall. That wall is outside the search.
+            rejection = rejection or "competing_boundary"
         # Do not let an unrelated gap elsewhere in the unchanged context
         # make two competing readings of a fully drawn side look decisive.
         prior_end = len(original) - (len(path) - end) + 1

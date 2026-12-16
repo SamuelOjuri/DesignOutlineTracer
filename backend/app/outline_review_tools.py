@@ -296,10 +296,13 @@ class OutlineReviewTools:
             self._initial = tuple(self._inspect(s, INITIAL_CONTEXT_PX, "source") for s in self.issues[:3])
         return self._initial
 
-    def inspection_bounds(self, section: Section, context_px: int) -> Bounds:
+    def inspection_bounds(self, section: Section, context_px: int, *, cover_owner=False) -> Bounds:
         left, top, right, bottom = self._bounds
         # A zero-context request still needs enough width for the path corridor.
-        focus = section.path[1:2] if section.kind == "corner" else section.graph_path
+        if cover_owner:
+            focus = self.owner(section).graph_path
+        else:
+            focus = section.path[1:2] if section.kind == "corner" else section.graph_path
         x, y, u, v = window(focus, max(5 * self._snap, context_px))
         return max(left, x), max(top, y), min(right, u), min(bottom, v)
 
@@ -402,7 +405,7 @@ class OutlineReviewTools:
             view.ambiguous_options = True
             considered = [r if r.rejection else competing(r) for r in considered]
             losses["competing_boundary"] += len(viable)
-        if not current.rejection and (viable or any(r.rejection in {
+        if current.rejection in (None, "ambiguous_return") and (viable or any(r.rejection in {
                 "supported_return", "competing_boundary", "deck_face_uncertain"} for r in considered)):
             view.routes[current.candidate_id] = competing(current)
         # Preserve a representative of each valid interpretation first.
@@ -552,6 +555,12 @@ class OutlineReviewTools:
             raise ValueError("review_path_limit")
         view.routes[route.candidate_id] = route
         view.evidence.update((route.candidate_id, *route.evidence.stroke_ids, *route.required_evidence_ids))
+        # Original joins are visible and citable, but only changed joins
+        # are mandatory. Register them solely on the issuing view.
+        view.evidence.update(join["evidence_id"] for join in route.assessment.joins)
+        for transition in route.assessment.transitions:
+            view.evidence.add(transition["evidence_id"])
+            view.evidence.update(transition["stroke_ids"])
 
     def _view(self, sid):
         if sid in self.sections:
@@ -739,6 +748,7 @@ class OutlineReviewTools:
                 message = {
                     "conflicting_measurements": "The measured distance conflicts with the drawing. Check the scale and both faces.",
                     "competing_boundary": "Two paths may follow different faces. Check both joins on the original drawing.",
+                    "ambiguous_return": "A wall line continues past a turn. Check whether the insulation follows the step or continues along the wall.",
                     "supported_return": "Visible connectors support the return. Check both turns before changing this wall.",
                     "incomplete_coverage": "The view does not establish both joins. Check this section on the original drawing.",
                     "missing_transition_evidence": "The review did not explain each change of face. Check both joins.",
@@ -773,7 +783,7 @@ class OutlineReviewTools:
                 decision = attempted.get(sid)
                 section = self.sections[sid]
                 self._record("decision", section, self._views.get(sid),
-                             decision=decision.decision if decision else "defer",
+                             decision=decision.decision if decision else "defer", submitted=decision is not None,
                              candidate_id=getattr(decision, "candidate_id", None),
                              evidence_ids=decision.evidence_ids if decision else [],
                              validation_failure=failure, displayed_points=displayed[section.proposal_id],

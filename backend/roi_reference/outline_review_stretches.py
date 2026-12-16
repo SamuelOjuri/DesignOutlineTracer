@@ -124,6 +124,14 @@ def _assess(label, original, arm):
     decisions = [r["decision_result"] for r in records if r.get("decision_result")]
     selected = {d["candidate_id"] for d in decisions if d["decision"] == "select"}
     deferred = any(d["decision"] == "defer" or d["validation_failure"] for d in decisions)
+    # The designer sees a warning for both a fallback and a deliberate
+    # deferral. Only give judgement credit for a submitted, valid decision.
+    # Older traces recorded omissions as "defer" without a submitted flag.
+    delivered_deferrals = {i["issue_id"] for i in arm.get("issues", [])
+                           if arm.get("reason_code") in ("unresolved_sections", "path_selected")
+                           and i["decision"] == "defer" and i["reason_code"] != "unreviewed_section"}
+    deliberate = any(d["decision"] == "defer" and not d["validation_failure"]
+                     and d.get("submitted", d.get("issue_id") in delivered_deferrals) for d in decisions)
     options, initial, latest = set(), set(), set()
     pre_menu_losses = set()
     for view in views:
@@ -161,7 +169,8 @@ def _assess(label, original, arm):
                 latest_available=bool(latest), pre_menu_losses=sorted(pre_menu_losses),
                 kept=any(d["decision"] == "keep" for d in decisions),
                 passed=passed, delivered=passed and after_ok, deferred=deferred,
-                unresolved=uncertain or not after_ok, justified_deferral=uncertain and deferred and not changed,
+                deliberate_deferral=deliberate, unresolved=uncertain or not after_ok,
+                justified_deferral=uncertain and deliberate and not changed,
                 unnecessary=not uncertain and before_ok and changed,
                 wrong_face=not uncertain and changed and bool(after) and not after_ok,
                 unflagged=not uncertain and not after_ok and not deferred,
@@ -188,10 +197,11 @@ def _summary(rows):
         follow_up_loss=sum(r["initial"] and not r["latest_available"] for r in available),
         correct_choices=sum(r["chosen"] for r in available),
         wrong_choices=sum((r["selected"] or r["kept"]) and not r["chosen"] for r in available),
-        deferred_choices=sum(not (r["selected"] or r["kept"]) and r["deferred"] for r in available),
+        deferred_choices=sum(not (r["selected"] or r["kept"]) and r["deliberate_deferral"] for r in available),
         validated=sum(r["passed"] for r in available), displayed=sum(r["delivered"] for r in available),
         **{k: sum(r[k] for r in rows) for k in
-           ("unresolved", "justified_deferral", "wrong_face", "removed_turns", "unflagged", "unnecessary")},
+           ("unresolved", "deliberate_deferral", "justified_deferral", "wrong_face", "removed_turns",
+            "unflagged", "unnecessary")},
     )
 
 

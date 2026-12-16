@@ -68,6 +68,39 @@ class ReviewControllerTests(unittest.IsolatedAsyncioTestCase):
     async def start(self, state):
         return await state.advance("review", None, {}, self.fail)
 
+    async def test_first_source_corner_requests_native_ink_for_both_arms(self):
+        for available in (True, False):
+            records = []
+            state = run_state(recorder=records.append)
+            pending = await self.start(state)
+            ink = strokes(STEP + STEP[:1])
+
+            async def provider(observation, images, *, final_only):
+                roof, = observation["proposals"]
+                corner = roof["corner_ids"][0]
+                if not final_only:
+                    return reply(actions=[inspect(dict(roof, section_id=corner), detail="source", context_px=40)])
+                initial, zoom = observation["views"]
+                self.assertEqual(zoom["focus_id"], corner)
+                self.assertEqual(zoom["source_bounds"], (60., 60., 140., 140.))
+                self.assertEqual(zoom["image_source"], "source_page")
+                if available:
+                    self.assertEqual((zoom["tile_status"], zoom["quality"]), ("complete", "vector"))
+                    self.assertIsNone(zoom["paths"][0]["rejection"])
+                else:
+                    self.assertEqual(zoom["paths"][0]["rejection"], "incomplete_coverage")
+                return finish(initial, "defer")
+
+            second = await state.advance(*continuation(pending, ink), provider)
+            self.assertEqual(second.step, 2)
+            tile, = second.tiles
+            self.assertEqual((tile.source_bounds.right, tile.source_bounds.bottom), (340, 340))
+            self.assertLessEqual(tile.max_side_px, 1024)
+            result = await state.advance(*continuation(second, ink if available else None), provider)
+            self.assertEqual((result.run.provider_attempts, result.run.additional_views), (2, 1))
+            _, zoom = [event for event in records if event["event"] == "view"]
+            self.assertEqual(zoom["coverage_complete"], available)
+
     async def test_model_requests_new_tile_and_selects_new_route_from_second_observation(self):
         state = run_state()
         pending = await self.start(state)
@@ -251,6 +284,25 @@ class ReviewControllerTests(unittest.IsolatedAsyncioTestCase):
             result = await state.advance(*continuation(pending), provider)
             self.assertEqual(result.status, "inconclusive")
             self.assertEqual(result.issues[0].decision, "defer")
+            self.assertFalse(result.proposals)
+
+    async def test_long_deferral_is_recorded_separately_from_validation_fallback(self):
+        for decision, expected in (("defer", "unresolved_sections"), ("keep", "invalid_review_action")):
+            records = []
+            state = run_state(allowance=1, recorder=records.append)
+            pending = await self.start(state)
+
+            async def provider(observation, images, *, final_only):
+                view, = observation["views"]
+                joins = [j["evidence_id"] for j in view["paths"][0]["boundary"]["joins"]]
+                return reply(operation="finish_review", decisions=[dict(
+                    issue_id=view["section_id"], decision=decision, reason_code="check_face",
+                    evidence_ids=joins, explanation="x" * 535)])
+
+            result = await state.advance(*continuation(pending, strokes(STEP + STEP[:1])), provider)
+            self.assertEqual(result.reason_code, expected)
+            self.assertEqual(result.issues[0].decision, "defer")
+            self.assertEqual(records[-1]["submitted"], decision == "defer")
             self.assertFalse(result.proposals)
 
     async def test_clean_skip_and_exhausted_allowance_do_not_request_views(self):
