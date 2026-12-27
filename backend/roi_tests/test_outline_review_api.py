@@ -127,7 +127,7 @@ class OutlineReviewApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()["upload_id"]
 
-    async def generate(self, points=STEP):
+    async def generate(self, points=STEP, *, construction=None):
         upload = await self.upload()
         self.provider.result = ProviderResult(json.dumps({
             "polygons": [{"points": [dict(x=2*x, y=2*y) for x, y in points]}] if points else [],
@@ -138,6 +138,8 @@ class OutlineReviewApiTests(unittest.IsolatedAsyncioTestCase):
                        roi=dict(id="roof", revision=1, box_2d=[0, 0, 1000, 1000]),
                        boundary_policy="inner_parapet", boundary_notes="Private boundary guidance",
                        vector_segments=[s.model_dump(include={"start", "end"}) for s in strokes(points + points[:1])])
+        if construction:
+            outline["construction"] = construction
         response = await self.client.post(PAGE + "/outlines", json=outline)
         self.assertEqual(response.status_code, 200, response.text)
         self.base = response.json()
@@ -155,6 +157,18 @@ class OutlineReviewApiTests(unittest.IsolatedAsyncioTestCase):
     async def resume(self, meta, pngs, headers=None):
         files = {"metadata": (None, json.dumps(meta)), **{tid: (tid+".png", png, "image/png") for tid, png in pngs.items()}}
         return await self.client.post(f"{REVIEWS}/{meta['identity']['review_id']}/continue", files=files, headers=headers)
+
+    async def test_manual_review_is_bound_to_the_v9_input(self):
+        await self.restart(outline_v9_enabled=True)
+        await self.generate(construction=dict(version="v9", labels=[], strokes=[]))
+        self.assertEqual(self.base["run"]["algorithm_version"], "source-supported-outline-v9")
+        self.assertEqual(self.service.total_calls, 1)
+        self.start.update(schema_version="outline-review-2")
+        changed = dict(self.start, outline={k: v for k, v in self.start["outline"].items() if k != "construction"})
+        self.assertEqual((await self.client.post(REVIEWS, json=changed)).status_code, 409)
+        pending = await self.pause()
+        self.assertEqual(pending["identity"]["base_request_id"], "base")
+        self.assertEqual(self.service.total_calls, 1)
 
     async def test_calibration_is_bound_to_both_start_and_resume(self):
         await self.generate()

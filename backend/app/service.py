@@ -56,6 +56,8 @@ class PageRecord:
     outline_cache: dict[str, CachedOutline] = field(default_factory=dict)
     outlet_cache: dict[str, CachedOutlets] = field(default_factory=dict)
     follow_ups: int = 0
+    # Bounded, in-memory only. Never serialise PDF spatial indices into a session.
+    outline_evidence: tuple[str, object] | None = None
 
 
 @dataclass
@@ -368,6 +370,7 @@ class RoiService:
         self.reviews.remove_upload(page.upload_id)
         page.cache.clear()
         page.outline_cache.clear()
+        page.outline_evidence = None
         page.outlet_cache.clear()
         for operation in session.operations.values():
             if operation.upload_id == page.upload_id:

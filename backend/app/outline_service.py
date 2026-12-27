@@ -14,6 +14,7 @@ from .errors import OutputDiagnostic, RoiError, output_category
 from .gemini import OUTLINE_SYSTEM_PROMPT
 from .outline_geometry import ALGORITHM_VERSION, prepare_outline_crop, refine_outline_polygons
 from .outline_models import CachedOutline, ModelOutline, OutlineInput, OutlineResponse, OutlineRun
+from . import outline_v9
 from .parsing import decode_model_json, validation_detail
 from .service import PageRecord, RoiService, Session, digest
 
@@ -106,7 +107,11 @@ class OutlineService:
         session, page = service.get_page(owner, request.page_id)
         if request.source_image_hash != page.image.source_hash:
             raise RoiError("source_identity_mismatch", 409)
-        for segment in request.vector_segments:
+        construction = request.construction
+        if construction and not service.settings.outline_v9_enabled:
+            raise RoiError("feature_disabled", 403)
+        extra = [*construction.labels, *construction.strokes] if construction else []
+        for segment in [*request.vector_segments, *extra]:
             if any(point.x > page.image.width or point.y > page.image.height for point in (segment.start, segment.end)):
                 raise RoiError("invalid_vector_geometry")
         data = request.model_dump(mode="json")
@@ -138,9 +143,13 @@ class OutlineService:
             "overview_image_hash": sha256(page.image.png).hexdigest(),
             "overview_supplied": callable(getattr(service.provider, "generate_with_context", None)),
         }
+        if construction:
+            settings.update(construction_hash=digest(data["construction"]), max_attempts=1,
+                            outline_v9_prompt=service.settings.outline_v9_prompt)
         key = digest({"task": "roof_outline", "source_hash": request.source_image_hash,
                       "model": service.settings.model, "schema_version": "outline-1",
-                      "algorithm_version": ALGORITHM_VERSION, "prompt_version": PROMPT_VERSION,
+                      "algorithm_version": outline_v9.VERSION if construction else ALGORITHM_VERSION,
+                      "prompt_version": outline_v9.PROMPT_VERSION if settings.get("outline_v9_prompt") == "v9" else PROMPT_VERSION,
                       "settings": settings, "roi": data["roi"],
                       "roi_revision": request.roi_revision, "geometry_revision": request.geometry_revision})
         cached = page.outline_cache.get(key)
@@ -175,6 +184,19 @@ class OutlineService:
                 crop = prepared.crop
                 prompt = outline_prompt(request.roi.box_2d, crop, page.image.width, page.image.height,
                                         request.boundary_policy, request.boundary_notes)
+                vectors = [segment.model_dump() for segment in request.vector_segments]
+                evidence = None
+                if request.construction:
+                    evidence_key = digest([request.roi.box_2d, settings["vector_segments_hash"],
+                                           settings["construction_hash"]])
+                    if page.outline_evidence and page.outline_evidence[0] == evidence_key:
+                        evidence = page.outline_evidence[1]
+                    else:
+                        evidence = await bounded_cpu(outline_v9.Evidence, request.roi.box_2d,
+                                                     (page.image.width, page.image.height), vectors, request.construction)
+                        page.outline_evidence = (evidence_key, evidence)
+                    if settings["outline_v9_prompt"] == "v9":
+                        prompt += await bounded_cpu(evidence.prompt, crop)
                 settings["prompt_hash"] = sha256((OUTLINE_SYSTEM_PROMPT + prompt).encode()).hexdigest()
                 settings["inference_image_hash"] = sha256(prepared.png).hexdigest()
                 settings["inference_width"] = crop["inference_width"]
@@ -206,7 +228,7 @@ class OutlineService:
                                            "response_chars=%s attempt=%s detail=%s", request.request_id, error.code,
                                            output_category(error), finish_reason, response_chars, attempts,
                                            error.detail or "none")
-                        if not service.retry_allowed(session, error, attempts):
+                        if evidence is not None or not service.retry_allowed(session, error, attempts):
                             raise
                         await asyncio.sleep(0.1 * attempts)
                 if model_result.roi_too_tight:
@@ -215,10 +237,10 @@ class OutlineService:
                     result = await bounded_cpu(
                         partial(refine_outline_polygons, source=prepared.source,
                                 cleanup=service.settings.outline_cleanup,
-                                boundary_policy=request.boundary_policy), page.image.original,
+                                boundary_policy=request.boundary_policy, construction=evidence), page.image.original,
                         request.roi.box_2d, crop,
                         [[point.model_dump() for point in polygon.points] for polygon in model_result.polygons],
-                        [segment.model_dump() for segment in request.vector_segments],
+                        vectors,
                     )
                 response = OutlineResponse(
                     page_id=request.page_id, request_id=request.request_id, source_image_hash=request.source_image_hash,
@@ -227,8 +249,10 @@ class OutlineService:
                     boundary_policy=request.boundary_policy, status=result["status"],
                     proposals=[{"id": f"outline_{uuid4().hex}", **proposal} for proposal in result["proposals"]],
                     warnings=result["warnings"], crop=crop,
-                    run=OutlineRun(model=service.settings.model, prompt_version=PROMPT_VERSION,
-                                   algorithm_version=ALGORITHM_VERSION, settings=settings,
+                    run=OutlineRun(model=service.settings.model,
+                                   prompt_version=(outline_v9.PROMPT_VERSION if settings.get("outline_v9_prompt") == "v9"
+                                                   else PROMPT_VERSION),
+                                   algorithm_version=outline_v9.VERSION if evidence else ALGORITHM_VERSION, settings=settings,
                                    duration_ms=(time.monotonic() - started) * 1000,
                                    cached=False, provider_attempts=attempts),
                 )

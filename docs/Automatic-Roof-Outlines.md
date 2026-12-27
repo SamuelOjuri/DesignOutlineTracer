@@ -5,6 +5,12 @@ The assisted New Build workflow now offers **Generate outline** in Step 3,
 polygons, fits them conservatively to source linework, and keeps the result
 separate from the editable drawing until **Use outline** is selected.
 
+For guidance on which construction face to follow, see the
+[UK insulation boundary interpretation specification](Insulation-Boundary-Interpretation.md).
+TaperedPlus approved the eight interpretation rules for Development and
+designer-led use on live UK projects. Production v8 remains the default.
+Individual roof designs still require project approval.
+
 ## Using the feature
 
 1. Upload the PDF and select its drawing scale. Accept or manually draw the
@@ -300,6 +306,32 @@ part of the cache key and the reported generation settings. Existing
 availability. Restart the backend to load the new endpoint/prompts; restart or
 rebuild the frontend to load these changes. Do not reset budgets merely to retry
 a failed detection.
+
+## Single-pass v9 candidate
+
+The [v8 and v9 comparison](roi-evaluation/production-v9.md) covers the four
+Development regions. Both feature flags default to false. To try the candidate
+on a controlled build, set `ROI_OUTLINE_V9_ENABLED=true` on the backend and
+`VITE_OUTLINE_V9_ENABLED=true` on the frontend. Restart the service and rebuild
+the frontend. The backend flag permits v9 requests. Existing clients and requests
+without the `construction` field still use v8. Roll back the frontend first.
+An explicit v9 request to a disabled backend fails before a provider call.
+
+V9 reads numeric PDF labels locally when a page opens. With the default
+`ROI_OUTLINE_V9_PROMPT=v9`, **Generate outline** sends the usual crop and
+overview plus up to 16 possible wall lines and four witnessed dimensions in
+crop coordinates. Set `ROI_OUTLINE_V9_PROMPT=v8` on the backend to keep the
+original model input. The app still sends the local linework and measurements
+to the backend for fitting. Either setting uses a single generation
+with no automatic retry. It checks dimensions against the proposed joins
+and looks for ambiguous inner parapet lines that terminate at drawn corners.
+Orange dashed edges identify disputed joins, uncertain continuations and
+conflicting measurements. Check the drawing before applying an outline.
+These pixel checks leave calibration and export scale unchanged.
+
+If the separate review feature is enabled, **Request AI review** starts the
+optional review for a v9 proposal. That action can send additional evidence
+and incur extra charges. Applying the original proposal requires no review call.
 
 ## Optional review in Step 3
 

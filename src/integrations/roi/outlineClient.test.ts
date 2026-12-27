@@ -21,11 +21,31 @@ describe("outline API client", () => {
     const { page, client, fetcher } = fixture();
     const { source_blob: sourceBlob, vector_segments: vectorSegments, ...context } = page;
     fetcher.mockResolvedValueOnce(response({ page: context, upload_id: "upload", expires_in_seconds: 100 }));
-    await client.uploadPage(page);
+    await client.uploadPage({ ...page, dimension_labels: [
+      { ...page.vector_segments[0], id: "pdf_text_1", value: 300, unit: "mm" },
+    ] });
     const form = fetcher.mock.calls[0][1]?.body as FormData;
     expect(JSON.parse(form.get("context") as string)).toEqual(context);
     expect((form.get("image") as Blob).size).toBe(sourceBlob.size);
     expect(vectorSegments.length).toBe(1);
+  });
+  it("allows bounded numeric v9 data and rejects extra text before dispatch", async () => {
+    const { page, request, client, fetcher } = fixture();
+    const label = { ...page.vector_segments[0], id: "pdf_text_1", value: 300, unit: "mm" as const };
+    const construction = { version: "v9" as const, strokes: page.vector_segments, labels: [label] };
+    const result = outlineResponse(request);
+    result.run.algorithm_version = "source-supported-outline-v9";
+    result.run.prompt_version = "roof-outline-v9";
+    fetcher.mockResolvedValueOnce(response(result));
+    await client.generateOutline({ ...request, construction });
+    expect(JSON.parse(fetcher.mock.calls[0][1]?.body as string).construction).toEqual(construction);
+    const labels = [{ ...label, text: "extra" }];
+    await expect(client.generateOutline({ ...request, construction: { ...construction, labels } }))
+      .rejects.toMatchObject({ code: "invalid_contract" });
+    expect(fetcher).toHaveBeenCalledOnce();
+    fetcher.mockResolvedValueOnce(response(outlineResponse(request)));
+    await expect(client.generateOutline({ ...request, construction }))
+      .rejects.toMatchObject({ code: "response_identity_mismatch" });
   });
   it("checks outline response identity independently of valid geometry", async () => {
     const { request, client, fetcher } = fixture();

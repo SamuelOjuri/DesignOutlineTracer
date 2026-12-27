@@ -1,5 +1,5 @@
 import type { Point } from "./roof";
-import type { OutlineReviewRecord } from "./outlineReview";
+import type { DimensionLabel, OutlineReviewRecord } from "./outlineReview";
 import type { Box2D, PageDrawing } from "./roi";
 
 export type OutlineBoundaryPolicy = "inner_parapet" | "roof_deck" | "outer_roof";
@@ -15,6 +15,7 @@ export interface OutlineRequest {
   boundary_policy: OutlineBoundaryPolicy;
   boundary_notes: string;
   vector_segments: VectorSegment[];
+  construction?: { version: "v9"; labels: DimensionLabel[]; strokes: VectorSegment[] };
 }
 export interface OutlineEdge {
   index: number;

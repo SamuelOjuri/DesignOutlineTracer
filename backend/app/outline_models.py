@@ -4,6 +4,7 @@ Coordinates in the public response are source-page pixels, independent of zoom.
 The provider's crop-relative coordinate contract is deliberately separate.
 """
 from dataclasses import dataclass
+from math import hypot
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictFloat, StrictInt, model_validator
@@ -34,6 +35,27 @@ class VectorSegment(Contract):
         return self
 
 
+class DimensionLabel(VectorSegment):
+    """Numeric text baseline only. Never accept free-form PDF text."""
+    id: Annotated[str, Field(pattern=r"^pdf_text_[0-9]{1,6}$")]
+    value: Annotated[StrictFloat, Field(gt=0, le=100_000_000, allow_inf_nan=False)]
+    unit: Literal["mm", "m", "unknown"]
+
+
+class ConstructionEvidence(Contract):
+    version: Literal["v9"]
+    labels: Annotated[list[DimensionLabel], Field(max_length=64)] = Field(default_factory=list)
+    strokes: Annotated[list[VectorSegment], Field(max_length=800)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_labels(self):
+        if len({label.id for label in self.labels}) != len(self.labels):
+            raise ValueError("duplicate_dimension_label")
+        if any(hypot(s.end.x-s.start.x, s.end.y-s.start.y) < 1 for s in [*self.labels, *self.strokes]):
+            raise ValueError("subpixel_construction_segment")
+        return self
+
+
 class OutlineInput(Contract):
     schema_version: Literal["outline-1"]
     page_id: Identifier
@@ -45,6 +67,7 @@ class OutlineInput(Contract):
     boundary_policy: BoundaryPolicy
     boundary_notes: Annotated[str, Field(max_length=1000)] = ""
     vector_segments: Annotated[list[VectorSegment], Field(max_length=2000)] = Field(default_factory=list)
+    construction: ConstructionEvidence | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class NormalizedPoint(Contract):

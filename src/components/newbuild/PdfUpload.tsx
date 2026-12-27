@@ -16,6 +16,7 @@ import { DrawingScale } from "@/types/roof";
 import type { RenderedPdfPage } from "@/types/roi";
 import { readPdfFile, startPdfSourceRender } from "@/utils/pdfSource";
 import { extractPdfVectorSegments } from "@/utils/pdfVectorSegments";
+import { readNumericLabels } from "@/utils/outlineConstruction";
 
 const PAPER_SIZES: { label: string; widthMm: number; heightMm: number }[] = [
   { label: "A0", widthMm: 841, heightMm: 1189 },
@@ -116,7 +117,10 @@ export const PdfUpload = ({ onPdfRendered, onPageRendered, onPageSelectionStart,
       const operators = await page.getOperatorList();
       if (selection !== generation.current) return;
       const segments = extractPdfVectorSegments(operators, viewport.transform, canvas.width, canvas.height);
-      source = Object.freeze({ ...rasterSource, vector_segments: Object.freeze(segments) });
+      const numeric = import.meta.env.VITE_OUTLINE_V9_ENABLED === "true" && segments.length && segments.length < 30_000
+        ? await readNumericLabels(page, viewport.transform, canvas.width, canvas.height) : null;
+      source = Object.freeze({ ...rasterSource, vector_segments: Object.freeze(segments),
+        ...(numeric && { dimension_labels: Object.freeze(numeric.labels) }) });
     } catch {
       // Unsupported PDF operators must never prevent manual work or raster outlining.
     }

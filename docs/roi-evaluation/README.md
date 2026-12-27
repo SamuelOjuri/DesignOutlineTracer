@@ -37,6 +37,22 @@ for the outline benchmark (`outline-capture`, `outline-score`,
 benchmark and the [paired outline review benchmark](outline-review-benchmark.md)
 import `backend.app` to exercise the production geometry and review controller.
 
+The [direct CAD experiment](direct-cad-outline.md) compares fresh v8 proposals
+with a single agent drawing from a blank canvas. Its [protocol and offline
+commands](direct-cad-protocol.md) cover the four signed-off Development
+exteriors. The [Phase 8 live benchmark](direct-cad-phase8.md) compares the complete
+agent with fresh v8 proposals and records all 24 outcomes. The experiment has no
+production entry point.
+
+The [Production v9 comparison](production-v9.md) tests selected construction
+checks in the existing single-generation outline workflow. It includes a
+replay using identical v8 replies and a separate fresh v8 and v9 benchmark.
+
+For subsequent direct CAD work, use the [Phase 1 insulation boundary
+specification](../Insulation-Boundary-Interpretation.md) to interpret the source
+drawings and adjudicate uncertain features. Keep examples and expected
+answers separate from the generation inputs.
+
 ## Reference Inputs And Profiles
 
 The original `TP17202_25.01_input.jpg` was not found in the local reference

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="208" viewBox="0 0 920 208" role="img" aria-labelledby="title desc">
+  <title id="title">B08 · Different faces · compatible / Same faces · unresolved conflict</title>
+  <desc id="desc">An outside dimension and an inside dimension can both be valid. Conflicting dimensions to the same faces require a hold. All values are illustrative.</desc>
+  <defs>
+    <pattern id="hatch" width="9" height="9" patternUnits="userSpaceOnUse">
+      <rect width="9" height="9" fill="#eef1f4"/>
+      <path d="M-1 1L1 -1M0 9L9 0M8 10L10 8" stroke="#c2cdd6"/>
+    </pattern>
+    <style>
+      text { font: 16px Arial,sans-serif; fill: #253e51; }
+      .title { font-size: 19px; font-weight: bold; }
+      .key { font-weight: bold; fill: #00675f; }
+      .field { fill: #dff4ef; }
+      .wall { fill: url(#hatch); stroke: #65798a; stroke-width: 1.5; }
+      .line { fill: none; stroke: #65798a; stroke-width: 1.5; }
+      .edge { fill: none; stroke: #007265; stroke-width: 5; }
+      .check { fill: none; stroke: #a95600; stroke-width: 2; stroke-dasharray: 7 5; }
+      .note { fill: #874000; font-weight: bold; }
+      .dim { fill: none; stroke: #255caa; stroke-width: 1.6; }
+      .value { fill: #214e9b; font-weight: bold; }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="918" height="206" rx="10" fill="white" stroke="#ccd6df"/>
+  <path d="M460 16V192" stroke="#ccd6df"/>
+  <g transform="translate(0 0)">
+    <text x="24" y="31" class="key">A</text>
+    <text x="53" y="31" class="title">Different faces · compatible</text>
+    <path class="wall" d="M49 94H99V156H49ZM361 94H411V156H361Z"/>
+    <path class="field" d="M99 94H361V156H99Z"/>
+    <path class="edge" d="M99 94V156M361 94V156"/>
+    <path class="dim" d="M49 89V67M411 89V67M40 76H420M42 83L56 69M404 83L418 69M99 159V189M361 159V189M90 179H166M294 179H370M92 186L106 172M354 186L368 172"/>
+    <text x="230" y="65" text-anchor="middle" class="value">4 200 mm outside</text>
+    <text x="230" y="131" text-anchor="middle" class="key">Check the clear span</text>
+    <text x="230" y="184" text-anchor="middle" class="value">3 000 mm clear</text>
+  </g>
+  <g transform="translate(460 0)">
+    <text x="24" y="31" class="key">B</text>
+    <text x="53" y="31" class="title">Same faces · unresolved conflict</text>
+    <path class="wall" d="M49 94H99V156H49ZM361 94H411V156H361Z"/>
+    <path class="check" d="M99 94V156M361 94V156"/>
+    <path class="dim" d="M99 89V67M361 89V67M90 76H370M92 83L106 69M354 83L368 69M99 159V189M361 159V189M90 179H166M294 179H370M92 186L106 172M354 186L368 172"/>
+    <text x="230" y="65" text-anchor="middle" class="value">3 100 mm clear</text>
+    <text x="230" y="131" text-anchor="middle" class="note">Hold for clarification</text>
+    <text x="230" y="184" text-anchor="middle" class="value">3 000 mm clear</text>
+  </g>
+</svg>

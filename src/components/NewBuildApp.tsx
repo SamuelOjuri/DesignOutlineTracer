@@ -494,6 +494,7 @@ export const NewBuildApp = () => {
           onRoiChange={setSelectedRoiId} policy={outlinePolicy} onPolicyChange={setOutlinePolicy}
           notes={outlineNotes} onNotesChange={setOutlineNotes} result={outlineDetection.result}
           sourceCanvas={pdfCanvas} calibration={calibration} onCalibrationChange={setKnownDistance}
+          requestReview={outlineDetection.requestReview}
           reviewControls={roiClient.outlineReviewEnabled ? {
             review: outlineDetection.review, select: outlineDetection.select, stop: outlineDetection.stop,
             zoom: bounds => setOutlineFocus({ requestId: outlineDetection.result.request_id, bounds }),

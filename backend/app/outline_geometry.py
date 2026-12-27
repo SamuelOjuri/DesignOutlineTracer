@@ -988,7 +988,7 @@ def _recover_unsupported_edges(fitted, original, segments, raster, bounds, fixed
 def refine_outline_polygons(original: bytes, box: Sequence[float], crop: dict,
                             polygons: list[list[dict]], vector_segments: list[dict] | None = None, *,
                             source: SourceRaster | None = None, cleanup: str = "none",
-                            boundary_policy: str = "inner_parapet") -> dict:
+                            boundary_policy: str = "inner_parapet", construction=None) -> dict:
     """Map crop-normalized proposals to the source page and conservatively fit.
 
     No proposal is returned for an ROI that excludes any part of the proposed
@@ -1111,6 +1111,17 @@ def refine_outline_polygons(original: bytes, box: Sequence[float], crop: dict,
         fitted = [(points, [dict(edge, ambiguous=True) for edge in edges],
                    sorted({*warnings, 'component_conflict', 'boundary_connections_unverified'}))
                   for points, edges, warnings in fitted]
+    if construction is not None:
+        from .outline_v9 import refine
+
+        enhanced = [refine(fit, original, construction, segments, raster, boundary_policy, fixed)
+                    for fit, original, (_, fixed, _) in zip(fitted, rings, continuous)]
+        if _disjoint([item[0] for item in enhanced]):
+            fitted = enhanced
+        else:
+            # Retain the entire v8 geometry and still surface dimension conflicts.
+            fitted = [refine(fit, original, construction, segments, raster, boundary_policy, {0: True})
+                      for fit, original in zip(fitted, rings)]
     for (_, _, warnings), (_, _, continuity_warnings) in zip(fitted, continuous):
         warnings[:] = sorted({*warnings, *continuity_warnings})
         if cleanup_warnings:

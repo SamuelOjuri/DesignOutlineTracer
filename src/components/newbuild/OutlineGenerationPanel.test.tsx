@@ -47,6 +47,20 @@ it("requires an accepted region and only generates from an explicit action with 
   expect(callbacks.apply).not.toHaveBeenCalled();
 });
 
+it("shows v9 dimension warnings and offers a separate review action", async () => {
+  const user = userEvent.setup();
+  const callbacks = props({ result: { ...result, warnings: ["dimension_face_conflict", "dimension_continuation_unresolved"] },
+    requestReview: vi.fn() });
+  render(<OutlineGenerationPanel {...callbacks} />);
+  expect(screen.getByText(/Check the witness marks/)).toBeVisible();
+  expect(screen.getByText(/where the dimensioned face ends/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Use outline" })).toBeEnabled();
+  expect(callbacks.requestReview).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Request AI review" }));
+  expect(callbacks.requestReview).toHaveBeenCalledOnce();
+  expect(callbacks.apply).not.toHaveBeenCalled();
+});
+
 it("preserves existing outlines by default and passes only explicitly selected replacements", async () => {
   const user = userEvent.setup();
   const callbacks = props({ result, apply: vi.fn(() => "Select the overlapping outline to replace it.") });

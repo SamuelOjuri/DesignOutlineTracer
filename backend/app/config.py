@@ -38,6 +38,8 @@ class Settings(BaseModel):
     # "shapely" repairs model outlines and removes sub-snapping-radius artefacts before fitting.
     # Benchmarked: 2 extra usable outlines, identical results elsewhere (docs/roi-evaluation/outline-benchmark.md).
     outline_cleanup: Literal["none", "shapely"] = "shapely"
+    outline_v9_enabled: bool = False
+    outline_v9_prompt: Literal["v8", "v9"] = "v9"
     outline_review_enabled: bool = False
     # outline-review-1 allows at most two attempts including transport retries.
     outline_review_max_calls: Annotated[int, Field(ge=1, le=2)] = 2

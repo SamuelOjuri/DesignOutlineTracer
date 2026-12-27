@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="208" viewBox="0 0 920 208" role="img" aria-labelledby="title desc">
+  <title id="title">B05 · Internal sump / Separate channel at the edge</title>
+  <desc id="desc">The sump changes the build-up locally within the field. The separate edge channel in B displaces the field at its edge.</desc>
+  <defs>
+    <pattern id="hatch" width="9" height="9" patternUnits="userSpaceOnUse">
+      <rect width="9" height="9" fill="#eef1f4"/>
+      <path d="M-1 1L1 -1M0 9L9 0M8 10L10 8" stroke="#c2cdd6"/>
+    </pattern>
+    <style>
+      text { font: 16px Arial,sans-serif; fill: #253e51; }
+      .title { font-size: 19px; font-weight: bold; }
+      .key { font-weight: bold; fill: #00675f; }
+      .field { fill: #dff4ef; }
+      .wall { fill: url(#hatch); stroke: #65798a; stroke-width: 1.5; }
+      .line { fill: none; stroke: #65798a; stroke-width: 1.5; }
+      .edge { fill: none; stroke: #007265; stroke-width: 5; }
+      .check { fill: none; stroke: #a95600; stroke-width: 2; stroke-dasharray: 7 5; }
+      .note { fill: #874000; font-weight: bold; }
+      .dim { fill: none; stroke: #255caa; stroke-width: 1.6; }
+      .value { fill: #214e9b; font-weight: bold; }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="918" height="206" rx="10" fill="white" stroke="#ccd6df"/>
+  <path d="M460 16V192" stroke="#ccd6df"/>
+  <g transform="translate(0 0)">
+    <text x="24" y="31" class="key">A</text>
+    <text x="53" y="31" class="title">Internal sump</text>
+    <path class="wall" d="M24 51H436V79H24Z"/>
+    <path class="field" d="M24 79H436V186H24Z"/>
+    <path class="edge" d="M24 79H436"/>
+    <rect class="check" x="278" y="96" width="103" height="74"/>
+    <circle class="line" cx="330" cy="133" r="18"/>
+    <path class="line" d="M317 120L343 146M317 146L343 120"/>
+    <text x="42" y="126" class="key">Keep the edge</text>
+    <text x="42" y="151">Record the outlet</text>
+  </g>
+  <g transform="translate(460 0)">
+    <text x="24" y="31" class="key">B</text>
+    <text x="53" y="31" class="title">Separate channel at the edge</text>
+    <path class="wall" d="M24 51H436V79H24Z"/>
+    <path class="field" d="M24 79H129V132H359V79H436V186H24Z"/>
+    <path class="edge" d="M24 79H129V132H359V79H436"/>
+    <path class="check" d="M140 90H348V121H140Z"/>
+    <text x="244" y="111" text-anchor="middle" class="note">Channel by others</text>
+    <text x="42" y="166" class="key">Follow the package limit</text>
+  </g>
+</svg>

@@ -13,7 +13,7 @@ from pydantic import Field, StrictBool, StrictFloat, StrictInt, model_validator
 
 from .models import Contract, Identifier, Sha256
 from .outline_models import (
-    BoundaryPolicy, OutlineEdge, OutlineInput, OutlineProposal, Pixel, VectorSegment, WarningList,
+    BoundaryPolicy, DimensionLabel, OutlineEdge, OutlineInput, OutlineProposal, Pixel, VectorSegment, WarningList,
 )
 from .outline_review_actions import IssueDecision
 
@@ -181,13 +181,6 @@ class ReviewStroke(VectorSegment):
     id: Identifier
     start_clipped: StrictBool
     end_clipped: StrictBool
-
-
-class DimensionLabel(VectorSegment):
-    """Numeric label and text baseline only. Never accept arbitrary PDF text."""
-    id: Annotated[str, Field(pattern=r"^pdf_text_[0-9]{1,6}$")]
-    value: Distance
-    unit: Literal["mm", "m", "unknown"]
 
 
 class ReviewTile(Contract):

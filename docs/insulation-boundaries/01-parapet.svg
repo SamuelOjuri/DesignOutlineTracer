@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="208" viewBox="0 0 920 208" role="img" aria-labelledby="title desc">
+  <title id="title">B01 · Parapet with separate lining / Free edge with external gutter</title>
+  <desc id="desc">In both examples the boards butt against a separate piece. The plan shows the actual joint, clear of both the coping and the gutter.</desc>
+  <defs>
+    <pattern id="hatch" width="9" height="9" patternUnits="userSpaceOnUse">
+      <rect width="9" height="9" fill="#eef1f4"/>
+      <path d="M-1 1L1 -1M0 9L9 0M8 10L10 8" stroke="#c2cdd6"/>
+    </pattern>
+    <style>
+      text { font: 16px Arial,sans-serif; fill: #253e51; }
+      .title { font-size: 19px; font-weight: bold; }
+      .key { font-weight: bold; fill: #00675f; }
+      .field { fill: #dff4ef; }
+      .wall { fill: url(#hatch); stroke: #65798a; stroke-width: 1.5; }
+      .line { fill: none; stroke: #65798a; stroke-width: 1.5; }
+      .edge { fill: none; stroke: #007265; stroke-width: 5; }
+      .check { fill: none; stroke: #a95600; stroke-width: 2; stroke-dasharray: 7 5; }
+      .note { fill: #874000; font-weight: bold; }
+      .dim { fill: none; stroke: #255caa; stroke-width: 1.6; }
+      .value { fill: #214e9b; font-weight: bold; }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="918" height="206" rx="10" fill="white" stroke="#ccd6df"/>
+  <path d="M460 16V192" stroke="#ccd6df"/>
+  <g transform="translate(0 0)">
+    <text x="24" y="31" class="key">A</text>
+    <text x="53" y="31" class="title">Parapet with separate lining</text>
+    <path class="wall" d="M24 57H436V92H24Z"/>
+    <path class="line" d="M24 50H436M24 92H436V119H24Z"/>
+    <path class="field" d="M24 119H436V186H24Z"/>
+    <path class="edge" d="M24 119H436"/>
+    <text x="42" y="80">Wall beneath coping</text>
+    <text x="42" y="111">Lining</text>
+    <text x="42" y="157" class="key">Field boards</text>
+  </g>
+  <g transform="translate(460 0)">
+    <text x="24" y="31" class="key">B</text>
+    <text x="53" y="31" class="title">Free edge with external gutter</text>
+    <path class="line" d="M24 57H436V86H24Z"/>
+    <path class="wall" d="M24 92H436V119H24Z"/>
+    <path class="field" d="M24 119H436V186H24Z"/>
+    <path class="edge" d="M24 119H436"/>
+    <text x="42" y="77">Gutter</text>
+    <text x="42" y="111">Edge kerb</text>
+    <text x="42" y="157" class="key">Field boards</text>
+  </g>
+</svg>

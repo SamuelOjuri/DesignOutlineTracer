@@ -1,6 +1,6 @@
 import type { DrawingScale, Outlet, Point } from "./roof";
 import type { OutlineUndo, VectorSegment } from "./outline";
-import type { OutlineReviewRecord } from "./outlineReview";
+import type { DimensionLabel, OutlineReviewRecord } from "./outlineReview";
 
 export type Box2D = readonly [ymin: number, xmin: number, ymax: number, xmax: number];
 export type AnnotationKind = "roof_roi" | "penetration" | "rainwater_outlet";
@@ -32,6 +32,7 @@ export interface PageContext {
 export interface RenderedPdfPage extends PageContext {
   readonly source_blob: Blob;
   readonly vector_segments?: readonly VectorSegment[];
+  readonly dimension_labels?: readonly DimensionLabel[];
 }
 
 export interface AnnotationEdit {

@@ -23,6 +23,11 @@ const issueMessages: Record<string, string> = {
   call_budget_exceeded: "The annotation service's configured call limit has been reached. Manual tools remain available.",
   page_not_found: "The uploaded page has expired. Generate again to upload a fresh copy.",
   review_context_mismatch: "The uploaded page or original proposal changed. Generate a new outline.",
+  feature_disabled: "The server has not enabled this outline feature.",
+  dimension_face_conflict: "The highlighted boundary differs from a dimensioned wall face. Check the witness marks.",
+  dimension_continuation_unresolved: "Check where the dimensioned face ends before continuing the highlighted edge.",
+  dimension_scale_conflict: "Dimensions suggest different scales. Check the units and the highlighted edges.",
+  wall_face_aligned: "A wall face was aligned using the drawn corners. Check the adjusted outline.",
   roi_too_tight: "The roof appears to extend beyond this region. Review the region before generating again.",
   unsupported_edges: "Some edges have little supporting linework. Review the orange dashed edges.",
   ambiguous_edges: "Some edges have more than one plausible position. Review the orange dashed edges.",
@@ -68,6 +73,7 @@ export interface OutlineGenerationPanelProps {
   onNotesChange: (notes: string) => void;
   result: OutlineResponse | null;
   reviewControls?: OutlineReviewControls;
+  requestReview?: () => void;
   calibration?: ReviewCalibration;
   onCalibrationChange?: (value?: ReviewCalibration) => void;
   sourceCanvas?: HTMLCanvasElement;
@@ -150,6 +156,7 @@ export function OutlineGenerationPanel(props: OutlineGenerationPanelProps) {
           page={page} region={target} source={props.sourceCanvas} calibration={props.calibration}
           onChange={props.onCalibrationChange} />}
       <p className="text-xs text-muted-foreground">Generation sends a detailed crop and a page overview to the annotation model.
+        {import.meta.env.VITE_OUTLINE_V9_ENABLED === "true" && " V9 may also send selected wall lines and numeric dimensions."}
         {props.reviewControls && " Review may send additional close-ups of this roof area."}</p>
       <div className="flex flex-wrap gap-2">
         <Button onClick={generate} disabled={busy || Boolean(review?.progress) || !roiId} className="flex-1">
@@ -168,6 +175,8 @@ export function OutlineGenerationPanel(props: OutlineGenerationPanelProps) {
         {applied && !result && <p>{applied.label} outline applied. {advanced
           ? `${targetLabel} is selected next.` : "Use the existing tools for any further adjustments."}</p>}
       </div>
+      {usable && props.requestReview && !review &&
+        <Button variant="outline" onClick={props.requestReview}>Request AI review</Button>}
       {usable && review && <OutlineComparisonPanel {...props.reviewControls} />}
       {props.reviewControls && !result && !busy && <AppliedOutlineReviews page={page} roiId={roiId} />}
       {warnings.length > 0 && <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">

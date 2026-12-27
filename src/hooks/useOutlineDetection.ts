@@ -5,6 +5,7 @@ import type { OutlineReviewStart, ReviewCalibration } from "@/types/outlineRevie
 import type { PageSession } from "@/types/roi";
 import { outlineResponseError, prepareOutlineApplication } from "@/utils/outlineSession";
 import { useOutlineReview } from "./useOutlineReview";
+import { outlineConstruction } from "@/utils/outlineConstruction";
 import type { useRoiSession } from "./useRoiSession";
 import { useServiceRestarting } from "./useServiceRestarting";
 
@@ -35,7 +36,8 @@ function vectorsForRegion(page: PageSession, box: readonly number[]): VectorSegm
 }
 
 export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, options: OutlineOptions, client = roiClient) {
-  const [state, setState] = useState<{ key: string; feedback: Feedback | null; result: OutlineResponse | null }>(
+  const [state, setState] = useState<{ key: string; feedback: Feedback | null; result: OutlineResponse | null;
+    requestReview?: () => void }>(
     { key: "", feedback: null, result: null });
   const active = useRef<{ id: string; key: string; controller: AbortController } | null>(null);
   const latestOptions = useRef(options);
@@ -82,6 +84,10 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
       roi_revision: page.roi_revision, geometry_revision: page.geometry_revision,
       roi: { id: roi.id, revision: roi.revision, box_2d: [...roi.box_2d] }, boundary_policy: chosen.boundaryPolicy,
       boundary_notes: chosen.boundaryNotes ?? "", vector_segments: vectorsForRegion(page, roi.box_2d) };
+    if (import.meta.env.VITE_OUTLINE_V9_ENABLED === "true") {
+      request.construction = outlineConstruction(page.source.vector_segments ?? [], page.source.dimension_labels ?? [],
+        page.source.source_width, page.source.source_height, roi.box_2d);
+    }
     const controller = new AbortController();
     active.current = { id: request.request_id, key: requestKey, controller };
     const isCurrent = () => !controller.signal.aborted && active.current?.id === request.request_id
@@ -102,10 +108,15 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
         const start: OutlineReviewStart = { schema_version: "outline-review-2", request_id: crypto.randomUUID(),
           ...(chosen.calibration && { calibration: chosen.calibration }),
           upload_id: receipt.upload_id, outline: request };
-        void begin({ start, original: result, file: chosen.reviewFile, currentPage: () => {
+        const requestReview = () => void begin({ start, original: result, file: chosen.reviewFile, currentPage: () => {
           const current = session.getActivePage();
           return contextKey(current, latestOptions.current) === requestKey ? current : null;
         }, invalidate: () => update({ status: "error", error: "review_context_mismatch" }) });
+        if (request.construction) {
+          setState(previous => previous.result === result ? { ...previous, requestReview } : previous);
+        } else {
+          requestReview();
+        }
       }
     } catch (error) {
       if (!isCurrent()) return;
@@ -145,5 +156,6 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
   const busy = feedback?.status === "uploading" || feedback?.status === "generating";
   const proposals = comparison?.selection === "reviewed" ? comparison.result.proposals : result?.proposals;
   return { generate, cancel, dismiss, result, review, comparison, proposals, select, stop, feedback, busy,
+    requestReview: result && !review ? state.requestReview : undefined,
     restarting: (busy || Boolean(review?.progress)) && restarting, apply, undo, canUndo };
 }

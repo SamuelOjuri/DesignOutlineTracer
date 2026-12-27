@@ -17,11 +17,14 @@ from .outline_benchmark import REPOSITORY, roi_vectors
 class PdfJsRenderer:
     """One pristine page per case. Cache by ordered windows, independent of run-scoped IDs."""
 
-    def __init__(self, document: Path, source_sha256: str, page_index: int, roi_box: list[float], output: Path):
+    def __init__(self, document: Path, source_sha256: str, page_index: int, roi_box: list[float], output: Path,
+                 *, dimension_evidence: bool = False):
         self.node = shutil.which("node")
         if not self.node:
             raise ReferenceError("node_unavailable")
         self.source = dict(documentPath=str(document.resolve()), sha256=source_sha256, pageIndex=page_index, roi=roi_box)
+        if dimension_evidence:
+            self.source["dimensionEvidence"] = True
         self.directory, record = self._render(output, [])
         self.context = PageContext.model_validate(record["context"])
         self.png = (self.directory / "source.png").read_bytes()
@@ -30,6 +33,8 @@ class PdfJsRenderer:
                 or self.context.render_scale != 2 or not self.context.render_version.startswith("pdfjs-")):
             raise ReferenceError("outline_source_hash_mismatch")
         self.vectors = roi_vectors(record["segments"], self.context.source_width, self.context.source_height, roi_box)
+        self.segments = record["segments"]
+        self.native = record.get("native")
         self._batches = {}
         self.last_render_ms = 0.
 

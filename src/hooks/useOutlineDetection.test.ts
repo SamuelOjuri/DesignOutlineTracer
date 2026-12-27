@@ -74,6 +74,20 @@ describe("explicit outline requests", () => {
     expect(hook.result.current.outline.review).toBeUndefined();
   });
 
+  it("only starts a second AI review on a designer request for v9", async () => {
+    vi.stubEnv("VITE_OUTLINE_REVIEW_ENABLED", "true");
+    vi.stubEnv("VITE_OUTLINE_V9_ENABLED", "true");
+    const hook = setup();
+    await act(() => hook.result.current.outline.generate());
+    expect(hook.detect).toHaveBeenCalledOnce();
+    expect(hook.detect.mock.calls[0][0].construction).toEqual({ version: "v9", labels: [], strokes: [] });
+    expect(hook.start).not.toHaveBeenCalled();
+    await act(async () => hook.result.current.outline.requestReview!());
+    expect(hook.start).toHaveBeenCalledOnce();
+    expect(hook.start.mock.calls[0][0].outline).toEqual(hook.detect.mock.calls[0][0]);
+    expect(hook.result.current.outline.requestReview).toBeUndefined();
+  });
+
   it("does no networking without the feature or a current accepted ROI", async () => {
     const disabled = setup(false);
     await act(() => disabled.result.current.outline.generate());

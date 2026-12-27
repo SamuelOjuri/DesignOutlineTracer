@@ -85,6 +85,66 @@ class OutlineApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["run"]["settings"]["prompt_hash"],
                          sha256((OUTLINE_SYSTEM_PROMPT + self.provider.calls[0][1]).encode()).hexdigest())
 
+    async def test_v9_single_generation_cache_isolation_and_bounds(self):
+        data = dict(version="v9", labels=[], strokes=[])
+        self.assertEqual((await self.generate(construction=data)).status_code, 403)
+        self.assertFalse(self.provider.calls)
+        self.service.settings = self.service.settings.model_copy(update={"outline_v9_enabled": True})
+        v8 = await self.generate()
+        self.assertEqual(v8.json()["run"]["algorithm_version"], "source-supported-outline-v8")
+        self.assertNotIn("B08", self.provider.calls[0][1])
+        response = await self.generate(request_id="v9", construction=data)
+        self.assertEqual(response.status_code, 200, response.text)
+        run = response.json()["run"]
+        self.assertEqual(run["algorithm_version"], "source-supported-outline-v9")
+        self.assertEqual(run["provider_attempts"], 1)
+        self.assertIn("B08", self.provider.calls[1][1])
+        self.assertEqual(run["settings"]["prompt_hash"],
+                         sha256((OUTLINE_SYSTEM_PROMPT + self.provider.calls[1][1]).encode()).hexdigest())
+        cached = await self.generate(request_id="again", construction=data)
+        self.assertTrue(cached.json()["run"]["cached"])
+        self.assertEqual(len(self.provider.calls), 2)
+        label = dict(id="pdf_text_7", unit="m", value=10, start=dict(x=300, y=400), end=dict(x=350, y=400))
+        fresh = await self.generate(request_id="label", construction=dict(data, labels=[label]))
+        self.assertFalse(fresh.json()["run"]["cached"])
+        self.assertNotIn("pdf_text_7", self.provider.calls[-1][1])
+        for index, labels in enumerate(([label, label], [dict(label, text="private")],
+                                        [dict(label, start=dict(x=1201, y=400))])):
+            bad = await self.generate(request_id=f"bad-{index}", construction=dict(data, labels=labels))
+            self.assertGreaterEqual(bad.status_code, 400)
+        self.assertEqual(len(self.provider.calls), 3)
+
+    async def test_v9_fitting_only_uses_identical_v8_input_and_a_separate_result_cache(self):
+        def enable(prompt):
+            self.service.settings = self.service.settings.model_copy(
+                update={"outline_v9_enabled": True, "outline_v9_prompt": prompt})
+
+        enable("v8")
+        data = dict(version="v9", strokes=[], labels=[])
+        baseline = (await self.generate()).json()
+        local = (await self.generate(request_id="local", construction=data)).json()
+        self.assertEqual(self.provider.calls[0], self.provider.calls[1])
+        self.assertEqual(local["run"]["algorithm_version"], "source-supported-outline-v9")
+        self.assertEqual(local["run"]["prompt_version"], baseline["run"]["prompt_version"])
+        self.assertNotIn("B08", self.provider.calls[1][1])
+        enable("v9")
+        full = (await self.generate(request_id="full", construction=data)).json()
+        self.assertFalse(full["run"]["cached"])
+        self.assertEqual(full["run"]["prompt_version"], "roof-outline-v9")
+        self.assertIn("B08", self.provider.calls[2][1])
+        enable("v8")
+        cached = (await self.generate(request_id="local_again", construction=data)).json()
+        self.assertTrue(cached["run"]["cached"])
+        self.assertEqual(cached["proposals"], local["proposals"])
+        self.assertEqual(len(self.provider.calls), 3)
+
+    async def test_v9_transient_failure_does_not_generate_twice(self):
+        self.service.settings = self.service.settings.model_copy(update={"outline_v9_enabled": True, "max_attempts": 2})
+        self.provider.errors = [RoiError("provider_unavailable", 502, True)]
+        response = await self.generate(construction={"version": "v9"})
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(len(self.provider.calls), 1)
+
     async def test_idempotency_cache_tracks_policy_notes_vectors_and_revisions(self):
         first = await self.generate()
         self.assertEqual(first.status_code, 200, first.text)

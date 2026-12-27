@@ -36,12 +36,14 @@ try {
   });
   await page.goto(url);
   await page.setInputFiles("input", documentPath);
-  const { images, ...record } = await page.evaluate(async ({ sha256, pageIndex, roi, tiles, context, reviewVersion }) => {
+  const { images, ...record } = await page.evaluate(async ({
+    sha256, pageIndex, roi, tiles, context, reviewVersion, dimensionEvidence,
+  }) => {
     const { getDocument, readPdfFile, startPdfSourceRender } = await import("/src/utils/pdfSource.ts");
     const { renderOutlineReviewTiles } = await import("/src/utils/outlineReviewTiles.ts");
     const file = document.querySelector("input").files[0];
     const blobs = [];
-    let segments;
+    let segments, native;
     if (!context) {
       const { documentId, data } = await readPdfFile(file);
       if (documentId !== `document_${sha256}`) throw new Error("PDF source hash mismatch");
@@ -55,9 +57,21 @@ try {
         blobs.push(source_blob);
         context = metadata;
         if (!tiles.length) {
-          const { extractPdfVectorSegments } = await import("/src/utils/pdfVectorSegments.ts");
-          segments = extractPdfVectorSegments(await page.getOperatorList(), render.viewport.transform,
-            render.canvas.width, render.canvas.height);
+          const { extractPdfVectorSegments, extractPdfReviewStrokes } =
+            await import("/src/utils/pdfVectorSegments.ts");
+          const operators = await page.getOperatorList();
+          const { width, height } = render.canvas;
+          const { transform } = render.viewport;
+          segments = extractPdfVectorSegments(operators, transform, width, height);
+          if (dimensionEvidence) {
+            // Direct CAD only. Preserve short marks and clipping metadata separately from v8's vectors.
+            const bounds = { left: 0, top: 0, right: width, bottom: height };
+            native = extractPdfReviewStrokes(operators, transform, width, height,
+              { source_bounds: bounds, max_strokes: 60_000 });
+            const { readNumericLabels, outlineConstruction } = await import("/src/utils/outlineConstruction.ts");
+            Object.assign(native, await readNumericLabels(page, transform, width, height));
+            native.construction = outlineConstruction(segments, native.labels, width, height, roi);
+          }
         }
       } finally {
         await loading.destroy();
@@ -77,7 +91,7 @@ try {
       reader.readAsDataURL(blob);
       return result;
     });
-    return { context, tiles, evidence, segments, render_ms, images: await Promise.all(images) };
+    return { context, tiles, evidence, segments, native, render_ms, images: await Promise.all(images) };
   }, request);
   mkdirSync(output, { recursive: true });
   const directory = mkdtempSync(join(output, "pdfjs-"));

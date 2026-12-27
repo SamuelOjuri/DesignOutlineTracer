@@ -11,6 +11,14 @@ export const outlineRequestSchema = z.object({
   roi: z.object({ id: identifier, revision: z.number().int().positive(), box_2d: box }).strict(),
   boundary_policy: boundaryPolicySchema, boundary_notes: z.string().max(1000),
   vector_segments: z.array(z.object({ start: point, end: point }).strict()).max(2000),
+  construction: z.object({
+    version: z.literal("v9"),
+    labels: z.array(z.object({
+      id: z.string().regex(/^pdf_text_[0-9]{1,6}$/), start: point, end: point,
+      value: z.number().positive().max(100_000_000), unit: z.enum(["mm", "m", "unknown"]),
+    }).strict()).max(64),
+    strokes: z.array(z.object({ start: point, end: point }).strict()).max(800),
+  }).strict().optional(),
 }).strict();
 export const outlineResponseSchema = z.object({
   schema_version: z.literal("outline-1"), page_id: identifier, request_id: identifier, source_image_hash: hash,
