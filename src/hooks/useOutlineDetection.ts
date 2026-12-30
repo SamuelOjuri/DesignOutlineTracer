@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { roiClient, RoiApiError } from "@/integrations/roi/client";
-import type { OutlineBoundaryPolicy, OutlineRequest, OutlineResponse, VectorSegment } from "@/types/outline";
+import type { OutlineBoundaryPolicy, OutlineRequest, OutlineResponse, VectorSegment, WallChoice } from "@/types/outline";
 import type { OutlineReviewStart, ReviewCalibration } from "@/types/outlineReview";
 import type { PageSession } from "@/types/roi";
-import { outlineResponseError, prepareOutlineApplication } from "@/utils/outlineSession";
+import { measuredProposals, outlineResponseError, prepareOutlineApplication } from "@/utils/outlineSession";
 import { useOutlineReview } from "./useOutlineReview";
 import { outlineConstruction } from "@/utils/outlineConstruction";
 import type { useRoiSession } from "./useRoiSession";
@@ -37,7 +37,7 @@ function vectorsForRegion(page: PageSession, box: readonly number[]): VectorSegm
 
 export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, options: OutlineOptions, client = roiClient) {
   const [state, setState] = useState<{ key: string; feedback: Feedback | null; result: OutlineResponse | null;
-    requestReview?: () => void }>(
+    requestReview?: () => void; wallChoice?: WallChoice }>(
     { key: "", feedback: null, result: null });
   const active = useRef<{ id: string; key: string; controller: AbortController } | null>(null);
   const latestOptions = useRef(options);
@@ -131,18 +131,26 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
   const feedback = state.key === key ? state.feedback : null;
   const review = pendingReview?.original === result ? pendingReview : undefined;
   const comparison = review?.result ? { original: result, result: review.result, selection: review.selection ?? "original" } : undefined;
-  const latest = useRef({ result, review });
-  latest.current = { result, review };
+  const wallChoice = result?.measured_alternative ? state.wallChoice : undefined;
+  const latest = useRef({ result, review, wallChoice });
+  latest.current = { result, review, wallChoice };
+  const chooseWall = (choice: WallChoice) => {
+    if (!result?.measured_alternative || review?.progress || latest.current.result !== result || latest.current.review !== review) return;
+    if (review) reset();
+    setState(previous => previous.result === result ? { ...previous, wallChoice: choice } : previous);
+  };
   const apply = (replacementIds: string[]): string | null => {
     const page = session.getActivePage();
     if (!page || !result || options.enabled === false || result !== latest.current.result || review !== latest.current.review
-      || contextKey(page, latestOptions.current) !== state.key) return "Generate and review an outline first.";
+      || wallChoice !== latest.current.wallChoice || contextKey(page, latestOptions.current) !== state.key) {
+      return "Generate and review an outline first.";
+    }
     if (review?.progress) return "Finish or stop review before using an outline.";
     if (review && !review.selection) return "Choose Original or Reviewed before using an outline.";
-    const prepared = prepareOutlineApplication(page, result, replacementIds, comparison);
+    const prepared = prepareOutlineApplication(page, result, replacementIds, comparison, wallChoice);
     if (prepared.error) return prepared.error;
     session.dispatch({ type: "apply_outline", page_id: page.source.page_id, result, replace_outline_ids: replacementIds,
-      review: comparison });
+      review: comparison, wallChoice });
     if (session.getActivePage()?.geometry_revision !== page.geometry_revision + 1) return "The drawing changed. Generate a new outline.";
     dismiss();
     return null;
@@ -154,8 +162,16 @@ export function useOutlineDetection(session: ReturnType<typeof useRoiSession>, o
     dismiss();
   };
   const busy = feedback?.status === "uploading" || feedback?.status === "generating";
-  const proposals = comparison?.selection === "reviewed" ? comparison.result.proposals : result?.proposals;
+  const wallComparison = result?.measured_alternative && !review ? { original: result, selection: wallChoice } : undefined;
+  const proposals = wallComparison?.selection === "measured" ? measuredProposals(result)
+    : comparison?.selection === "reviewed" ? comparison.result.proposals : result?.proposals;
+  const requestReview = result && !review && state.requestReview && (!wallComparison || wallChoice === "original")
+    ? () => {
+      if (latest.current.result === result && !latest.current.review && latest.current.wallChoice === wallChoice) {
+        state.requestReview();
+      }
+    } : undefined;
   return { generate, cancel, dismiss, result, review, comparison, proposals, select, stop, feedback, busy,
-    requestReview: result && !review ? state.requestReview : undefined,
+    wallComparison, chooseWall, requestReview,
     restarting: (busy || Boolean(review?.progress)) && restarting, apply, undo, canUndo };
 }

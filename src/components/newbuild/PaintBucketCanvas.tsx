@@ -11,7 +11,7 @@ import { cutoutRectangle, subtractRectangles, type CutoutRectangle } from "@/uti
 import { AnnotationOverlay } from "./AnnotationOverlay";
 import type { OutlineProposal } from "@/types/outline";
 import type { ReviewSourceBounds } from "@/types/outlineReview";
-import type { OutlineComparison } from "@/utils/outlineComparison";
+import type { OutlineComparison, WallComparison } from "@/utils/outlineComparison";
 import { OutlineProposalOverlay } from "./OutlineProposalOverlay";
 import { AcceptedOutlineOverlay } from "./AcceptedOutlineOverlay";
 import { useSideFit } from "@/hooks/useSideFit";
@@ -62,6 +62,7 @@ interface PaintBucketCanvasProps {
   outlineTargetId?: string | null;
   outlineProposals?: OutlineProposal[];
   outlineComparison?: OutlineComparison;
+  wallComparison?: WallComparison;
   outlineFocus?: ReviewSourceBounds;
   vectorSegments?: readonly VectorSegment[];
   /** Automatic outline work that committing a redraw would cancel ("running") or discard ("review"). */
@@ -100,6 +101,7 @@ export const PaintBucketCanvas = ({
   outlineTargetId,
   outlineProposals = [],
   outlineComparison,
+  wallComparison,
   outlineFocus,
   vectorSegments = [],
   outlineGeneration = null,
@@ -1535,7 +1537,7 @@ export const PaintBucketCanvas = ({
           {outlineProposals.length > 0 && <div className="absolute top-2 left-1/2 -translate-x-1/2 pointer-events-none"
             style={{ width: pdfCanvas.width * displayScale, height: pdfCanvas.height * displayScale }}>
             <OutlineProposalOverlay proposals={outlineProposals} width={pdfCanvas.width} height={pdfCanvas.height}
-              comparison={outlineComparison} displayScale={displayScale} />
+              comparison={outlineComparison} wallComparison={wallComparison} displayScale={displayScale} />
           </div>}
           {sideFit.active && <div className="absolute top-2 left-1/2 -translate-x-1/2"
             style={{ width: pdfCanvas.width * displayScale, height: pdfCanvas.height * displayScale }}>

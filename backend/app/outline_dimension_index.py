@@ -221,7 +221,7 @@ def _project(point, axis, face):
     return target, shift, max(0., -along, along-face.length)
 
 
-def _crossings(reading, lines, path):
+def _crossings(reading, lines, path, *, report_limits=False, localize=False):
     """Test comparable runs at their own stations, including the opposite join.
 
     One endpoint must already be on a witnessed face. An unrelated inside or
@@ -237,31 +237,54 @@ def _crossings(reading, lines, path):
         if abs(width) < .65*reading.span.length:
             continue
         # Each join belongs to the adjoining edge as well as the transverse run.
-        ends = [(p, (i-1) % len(path)), (q, (i+1) % len(path))]
+        ends = [(p, (i-1) % len(path), i), (q, (i+1) % len(path), (i+1) % len(path))]
         if width < 0:
             ends.reverse()
-        hits = [_project(point, axis, face) for (point, _), face in zip(ends, faces)]
-        if (any(extra > continuation_limit(face) for (_, _, extra), face in zip(hits, faces))
-                or min(max(abs(shift), extra) for _, shift, extra in hits) > JOIN_TOLERANCE
+        hits = [_project(point, axis, face) for (point, _, _), face in zip(ends, faces)]
+        if (min(max(abs(shift), extra) for _, shift, extra in hits) > JOIN_TOLERANCE
                 or max(abs(shift) for _, shift, _ in hits) > .35*reading.span.length):
+            continue
+        remote = [j for j, (_, _, extra) in enumerate(hits) if extra > continuation_limit(faces[j])]
+        if remote and not report_limits:
             continue
         span = _dot(axis, _delta(hits[1][0], hits[0][0]))
         comparison = dict(id=reading.label.id, edge=i, draft_px=round(abs(width), 3),
                           face_span_px=round(span, 3), extension_px=[round(h[2], 3) for h in hits])
         side = max(range(2), key=lambda j: abs(hits[j][1]))
         target, shift, extra = hits[side]
+        label = f"{reading.label.value:g}" + ("" if reading.label.unit == "unknown" else reading.label.unit)
         issue = None
-        if abs(shift) > JOIN_TOLERANCE:
-            point, edge = ends[side]
-            label = f"{reading.label.value:g}" + ("" if reading.label.unit == "unknown" else reading.label.unit)
+        if remote:
+            # Only the opposite corner is anchored. Surface the failed check at
+            # the far join, without treating the extrapolation as a measurement.
+            side = remote[0]
+            point, edge, _ = ends[side]
+            issue = dict(id=reading.label.id, edge=edge, join=_xy(point), risk="dimension_projection_limit",
+                         reason=f"The wall needs {hits[side][2]:.2f} px of projection beyond the drawn end. "
+                                f"The limit is {continuation_limit(faces[side]):.2f} px.")
+            if not localize:
+                issue["reason"] += " Check the far join."
+        elif abs(shift) > JOIN_TOLERANCE:
+            point, edge, _ = ends[side]
             projected = extra > JOIN_TOLERANCE
             kind = "projected continuation of the face" if projected else "face"
             issue = dict(id=reading.label.id, edge=edge, join=_xy(point), target=_xy(target),
                          risk="dimension_continuation_unresolved" if projected else "dimension_face_conflict",
-                         reason=f"The join is {abs(shift):.1f} px from the {kind} indicated by {label}. "
-                                "Check whether the wall continues or the insulation returns here.")
+                         reason=f"The join is {abs(shift):.1f} px from the {kind} indicated by {label}.")
+            if not localize:
+                issue["reason"] += " Check whether the wall continues or the insulation returns here."
         projected = max(h[2] for h in hits) > JOIN_TOLERANCE
         comparison["status"] = "review" if issue else "projected" if projected else "aligned"
+        if localize:
+            # The anchored end is within tolerance. Only the other join can
+            # need projection, even when its lateral offset is negligible.
+            if projected and not issue:
+                side = max(range(2), key=lambda j: hits[j][2])
+                point, edge, _ = ends[side]
+                issue = dict(id=reading.label.id, edge=edge, join=_xy(point), risk="dimension_continuation_unresolved",
+                             reason=f"The face indicated by {label} ends {hits[side][2]:.2f} px before this join.")
+            if issue:
+                issue.update(vertex=ends[side][2], extent_px=max(abs(hits[side][1]), hits[side][2]))
         yield comparison, issue
 
 
@@ -316,11 +339,12 @@ class DimensionIndex:
         return dict(status=self.status, items=[r.summary(self.lines) for r in rows[:limit]],
                     omitted=max(0, len(rows)-limit))
 
-    def compare(self, path):
+    def compare(self, path, *, report_limits=False, localize=False):
         comparisons, issues = [], []
         for reading in self.local:
             scale_check = self.calibration.get("checks", {}).get(reading.label.id)
-            for comparison, issue in _crossings(reading, self.lines, path):
+            for comparison, issue in _crossings(reading, self.lines, path, report_limits=report_limits,
+                                                localize=localize):
                 # Do not transplant a figured width to a different station on
                 # diverging walls, or past the end of a finite face.
                 span = reading.span.length

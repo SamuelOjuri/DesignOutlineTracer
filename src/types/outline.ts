@@ -23,12 +23,33 @@ export interface OutlineEdge {
   source: "vector" | "raster" | "unsupported";
   ambiguous: boolean;
 }
+export interface OutlineCheck {
+  edge: number;
+  /** Fractions along the directed fitted edge, including its closing segment. */
+  start: number;
+  end: number;
+  vertex?: number;
+  category: "construction" | "continuation" | "positioning";
+  source: "vector" | "raster" | "dimension" | "geometry";
+  code: string;
+  reason: string;
+  action: string;
+}
 export interface OutlineProposal {
   id: string;
   points: Point[];
   proposed_points: Point[];
   edges: OutlineEdge[];
   warnings: string[];
+  checks?: OutlineCheck[];
+}
+export type WallChoice = "original" | "measured";
+export interface MeasuredAlternative {
+  points: Point[];
+  edges: OutlineEdge[];
+  wall_edge: number;
+  projections: { edge: number; vertex: number; length_px: number }[];
+  dimensions: Pick<DimensionLabel, "value" | "unit">[];
 }
 export interface OutlineResponse {
   schema_version: "outline-1";
@@ -42,6 +63,7 @@ export interface OutlineResponse {
   boundary_policy: OutlineBoundaryPolicy;
   status: "complete" | "needs_review" | "no_outline" | "roi_too_tight";
   proposals: OutlineProposal[];
+  measured_alternative?: MeasuredAlternative;
   warnings: string[];
   crop: { x: number; y: number; width: number; height: number; inference_width: number; inference_height: number };
   run: { model: string; prompt_version: string; algorithm_version: string; settings: Record<string, unknown>;

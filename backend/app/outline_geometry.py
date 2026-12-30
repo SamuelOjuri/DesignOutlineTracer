@@ -773,6 +773,20 @@ def _contacts_roi(points, bounds):
                for axis, value in ((0, left), (0, right), (1, top), (1, bottom)))
 
 
+def _competing_lines(a, b, candidates):
+    """Return a similarly supported alternative to the highest ranked line."""
+    if len(candidates) < 2:
+        return None
+    chosen = candidates[0]
+    midpoint = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    for other in candidates[1:]:
+        separation = abs(other["normal"][0] * midpoint[0] + other["normal"][1] * midpoint[1] - other["offset"]
+                         - (chosen["normal"][0] * midpoint[0] + chosen["normal"][1] * midpoint[1] - chosen["offset"]))
+        if separation > 2 and other["score"] >= chosen["score"] - .12:
+            return separation
+    return None
+
+
 def _fit_ring(points, segments, raster, bounds, fixed_edges=None):
     left, top, right, bottom = bounds
     max_shift = _max_shift(bounds)
@@ -797,17 +811,8 @@ def _fit_ring(points, segments, raster, bounds, fixed_edges=None):
             candidates = _raster_candidates(a, b, raster, max_shift, dominant)
         candidates.sort(key=lambda candidate: (-candidate["score"], candidate["displacement"], candidate["offset"]))
         chosen = candidates[0] if candidates else None
-        ambiguous = False
-        if chosen:
-            midpoint = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
-            # Distinct, similarly supported parallel lines are a semantic choice.
-            # Keep the model edge and flag it instead of silently swapping faces.
-            for other in candidates[1:]:
-                separation = abs(other["normal"][0] * midpoint[0] + other["normal"][1] * midpoint[1] - other["offset"]
-                                 - (chosen["normal"][0] * midpoint[0] + chosen["normal"][1] * midpoint[1] - chosen["offset"]))
-                if separation > 2 and other["score"] >= chosen["score"] - .12:
-                    ambiguous = True
-                    break
+        # Keep the model edge rather than silently swapping similar faces.
+        ambiguous = _competing_lines(a, b, candidates) is not None
         if chosen and not ambiguous:
             lines.append((chosen["normal"], chosen["offset"]))
             evidence.append({"index": index, "support": round(chosen["support"], 4),
@@ -885,12 +890,8 @@ def _serialize(points, bounds):
     return [{"x": min(right, max(left, x)), "y": min(bottom, max(top, y))} for x, y in points]
 
 
-def _continuous_vector_span(a, b, segments):
-    """Require coverage from corner to corner, allowing only sub-pixel joins.
-
-    A high aggregate coverage score alone can hide a gap in a long edge. Check
-    every interval, including both ends, so separated strokes cannot bridge it.
-    """
+def _vector_intervals(a, b, segments):
+    """Ink on this supporting line, measured from a in source pixels."""
     direction, normal, offset = _line(a, b)
     length = _distance(a, b)
     intervals = []
@@ -901,8 +902,19 @@ def _continuous_vector_span(a, b, segments):
         lo, hi = max(0., min(projected)), min(length, max(projected))
         if hi > lo:
             intervals.append((lo, hi))
+    return sorted(intervals)
+
+
+def _continuous_vector_span(a, b, segments):
+    """Require coverage from corner to corner, allowing only sub-pixel joins.
+
+    A high aggregate coverage score alone can hide a gap in a long edge. Check
+    every interval, including both ends, so separated strokes cannot bridge it.
+    """
+    length = _distance(a, b)
+    intervals = _vector_intervals(a, b, segments)
     reached = 0.
-    for lo, hi in sorted(intervals):
+    for lo, hi in intervals:
         if lo > reached + 1.:
             return False
         reached = max(reached, hi)
@@ -1012,6 +1024,7 @@ def refine_outline_polygons(original: bytes, box: Sequence[float], crop: dict,
         raise ValueError("invalid_outline_cleanup")
     if boundary_policy not in {"inner_parapet", "roof_deck", "outer_roof"}:
         raise ValueError("invalid_boundary_policy")
+    protect = construction is not None and boundary_policy == "inner_parapet"
     rings, cleanup_warnings = [], set()
     for polygon in polygons:
         if not isinstance(polygon, list) or not 3 <= len(polygon) <= MAX_POINTS:
@@ -1032,6 +1045,9 @@ def refine_outline_polygons(original: bytes, box: Sequence[float], crop: dict,
             from .outline_cleanup import clean_ring
 
             parts, notes = clean_ring(ring, bounds=bounds, snap=_max_shift(bounds))
+            if (protect and notes == {"thin_features_removed"} and len(parts) == 1
+                    and _valid_ring(ring) and construction.loses_detail(ring, parts[0])):
+                parts, notes = [ring], {"drawn_return_retained"}
             cleanup_warnings |= notes
             if not parts:
                 raise RoiError("invalid_outline_geometry", 502)
@@ -1074,9 +1090,18 @@ def refine_outline_polygons(original: bytes, box: Sequence[float], crop: dict,
     cleaned = [_collapse_corner_steps(ring, tolerance, bounds) for ring in straight]
     cleaned = [candidate if _within_continuity_limits(candidate, original, bounds) else original
                for candidate, original in zip(cleaned, rings)]
+    if protect:
+        for i, (ring, candidate) in enumerate(zip(rings, cleaned)):
+            if construction.loses_detail(ring, candidate):
+                cleaned[i] = ring
+                cleanup_warnings.add("drawn_return_retained")
     if not _disjoint(cleaned):
         cleaned = rings
     continuous = [_repair_boundary_steps(ring, segments, raster, bounds, boundary_policy) for ring in cleaned]
+    if protect:
+        for i, (ring, (candidate, _, _)) in enumerate(zip(cleaned, continuous)):
+            if construction.loses_detail(ring, candidate):
+                continuous[i] = (ring, {j: True for j in range(len(ring))}, ["drawn_return_retained"])
     if not _disjoint([item[0] for item in continuous]):
         continuous = [(ring, {i: True for i in range(len(ring))},
                        ["boundary_continuity_ambiguous", "component_conflict"]) for ring in cleaned]
@@ -1111,24 +1136,46 @@ def refine_outline_polygons(original: bytes, box: Sequence[float], crop: dict,
         fitted = [(points, [dict(edge, ambiguous=True) for edge in edges],
                    sorted({*warnings, 'component_conflict', 'boundary_connections_unverified'}))
                   for points, edges, warnings in fitted]
+    disputed_joins = [set() for _ in fitted]
     if construction is not None:
         from .outline_v9 import refine
 
-        enhanced = [refine(fit, original, construction, segments, raster, boundary_policy, fixed)
-                    for fit, original, (_, fixed, _) in zip(fitted, rings, continuous)]
+        enhanced = [refine(fit, original, construction, segments, raster, boundary_policy, fixed,
+                           disputed_joins=joins)
+                    for fit, original, (_, fixed, _), joins in zip(fitted, rings, continuous, disputed_joins)]
         if _disjoint([item[0] for item in enhanced]):
             fitted = enhanced
         else:
             # Retain the entire v8 geometry and still surface dimension conflicts.
-            fitted = [refine(fit, original, construction, segments, raster, boundary_policy, {0: True})
-                      for fit, original in zip(fitted, rings)]
+            disputed_joins = [set() for _ in fitted]
+            fitted = [refine((points, edges, [*warnings, "component_conflict"]), original,
+                             construction, segments, raster, boundary_policy, {0: True})
+                      for (points, edges, warnings), original in zip(fitted, rings)]
     for (_, _, warnings), (_, _, continuity_warnings) in zip(fitted, continuous):
         warnings[:] = sorted({*warnings, *continuity_warnings})
         if cleanup_warnings:
             warnings[:] = sorted({*warnings, *cleanup_warnings})
-    proposals = [{"points": _serialize(points, bounds), "proposed_points": _serialize(original_points, bounds),
-                  "edges": edges, "warnings": warnings}
-                 for original_points, (points, edges, warnings) in zip(rings, fitted)]
+    proposals = []
+    for original_points, (points, edges, warnings), (_, fixed, _), joins in zip(rings, fitted, continuous, disputed_joins):
+        proposal = dict(points=_serialize(points, bounds), proposed_points=_serialize(original_points, bounds),
+                        edges=edges, warnings=warnings)
+        if construction is not None:
+            from .outline_warnings import assess
+
+            # Only assess the selected ring, including the component fallback.
+            # Neither the fit nor the measured option depends on this audit.
+            proposal.update(assess(points, edges, warnings, construction, raster, boundary_policy, fixed, joins))
+        proposals.append(proposal)
     warnings = sorted({warning for item in proposals for warning in item["warnings"]})
-    return {"status": "no_outline" if not proposals else "needs_review" if warnings else "complete",
-            "proposals": proposals, "warnings": warnings}
+    result = {"status": "no_outline" if not proposals else "needs_review" if warnings else "complete",
+              "proposals": proposals, "warnings": warnings}
+    # Two overall measurements cannot identify the intended component on
+    # a multi-roof drawing. Never turn a choice into an additional roof.
+    if protect and len(fitted) == 1:
+        from .outline_abutment import measured_alternative
+
+        alternative = measured_alternative(fitted[0], rings[0], construction, boundary_policy, continuous[0][1])
+        if alternative:
+            result["measured_alternative"] = alternative
+            result["status"] = "needs_review"
+    return result

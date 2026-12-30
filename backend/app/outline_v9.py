@@ -5,7 +5,7 @@ from math import dist
 from types import SimpleNamespace
 
 from shapely import STRtree
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, Point, box
 
 from . import outline_geometry as g
 from . import outline_verification as v8
@@ -43,13 +43,53 @@ class Evidence:
         annotations = {frozenset(self.lines[i].coords) for i in self.dimensions.annotations}
         lines = [LineString([(s[k]["x"], s[k]["y"]) for k in ("start", "end")]) for s in vectors]
         excluded = {i for i, line in enumerate(lines) if frozenset(line.coords) in annotations}
+        # The final support audit must not count a dimension baseline as a wall.
+        self.segments = [tuple(line.coords) for i, line in enumerate(lines) if i not in excluded]
         drawing = SimpleNamespace(lines=lines, tree=STRtree(lines), dimensions=SimpleNamespace(annotations=excluded))
         self.faces = list(sections(drawing))
         self.spans = [LineString([f.start, f.end]) for f in self.faces]
         self.index = STRtree(self.spans)
+        # Short connectors in the measurement window can be missing from
+        # the length-ranked fitting vectors. Use them as a veto only, never
+        # as extra prompt faces or a reason to move the proposal.
+        known = {frozenset(line.coords) for line in lines} | annotations
+        extra = [line for line in self.lines if frozenset(line.coords) not in known]
+        self.detail_faces, self.detail_index = self.faces, self.index
+        if extra:
+            drawing.lines = lines + extra
+            drawing.tree = STRtree(drawing.lines)
+            self.detail_faces = list(sections(drawing))
+            self.detail_index = STRtree([LineString([f.start, f.end]) for f in self.detail_faces])
 
     def nearby(self, area):
         return sorted(int(i) for i in self.tree.query(area, predicate="intersects"))
+
+    def terminating_detail(self, points, i):
+        """A finite connector and two runs that stop at it are evidence of a return.
+
+        A transverse stroke on a thickness change can look identical in a crop
+        but one of the runs continues through the junction. Test both ends.
+        """
+        a, b = points[i], points[(i+1) % len(points)]
+        for p, q, connector in ((a, b, True), (a, points[i-1], False),
+                                (b, points[(i+2) % len(points)], False)):
+            def stops(face):
+                run = face.run_support(p, q)
+                return (run["offset"] <= JOIN and max(face.support(p)) <= JOIN
+                        and run["ink"] >= .9 * dist(p, q) and not run["gaps"]
+                        and (not connector or max(face.support(q)) <= JOIN))
+
+            nearby = self.detail_index.query(Point(p), predicate="dwithin", distance=JOIN)
+            if not any(stops(self.detail_faces[j]) for j in nearby):
+                return False
+        return True
+
+    def loses_detail(self, points, simplified):
+        if len(simplified) >= len(points):
+            return False
+        kept = [any(dist(p, q) <= JOIN for q in simplified) for p in points]
+        return any(self.terminating_detail(points, i) for i in range(len(points))
+                   if not (kept[i] and kept[(i+1) % len(points)]))
 
     def prompt(self, crop):
         def coords(a, b):
@@ -64,7 +104,7 @@ class Evidence:
         return GUIDANCE + json.dumps(dict(faces=[coords(*self.spans[i].coords) for i in rows[:16]],
                                           witnessed=spans), separators=(",", ":"), allow_nan=False)
 
-    def candidates(self, a, b, snap, locked):
+    def candidates(self, a, b, snap, locked, notes=None):
         if dist(a, b) < 4*snap:
             return []
         axis = g._line(a, b)[0]
@@ -77,7 +117,11 @@ class Evidence:
             if (run["offset"] <= (.05 if locked else snap) and run["ink"] >= .9*dist(a, b)
                     and run["projection"] <= snap and not run["gaps"]):
                 options.append(face)
-        return options if len(options) <= 6 else []
+                if len(options) > 6:
+                    if not locked and notes is not None:
+                        notes.add("junction_faces_compete")
+                    return []
+        return options
 
 
 def _connected(i, points, options, snap):
@@ -108,9 +152,50 @@ def _connected(i, points, options, snap):
     return dict(zip(indices, winners[0]))
 
 
-def _align(points, edges, original, evidence, snap):
+def _junction(i, points, options, snap):
+    """Check a hip against the existing wall and both adjoining faces together.
+
+    Either straight face can extend past the far tie-in, as on an existing
+    wall. In that case it is the flanking stroke that must end there. The two
+    field faces must actually terminate at the hip. A rounded gap, crossing,
+    or an internal hip running through the field is not a corner witness.
+    """
+    n = len(points)
+    before, left, right, after = ((i+k) % n for k in (-2, -1, 0, 1))
+    if n < 4 or not options[left] or not options[right]:
+        return {}
+    anchored = []
+    for side, flank, vertex in ((left, before, left), (right, after, after)):
+        # Hold adjoining lines fixed. Intersect at their native headings,
+        # never snap a near-perpendicular wall to a page axis.
+        a, b = points[flank], points[(flank+1) % n]
+        anchors = [f for f in options[flank] if f.run_support(a, b)["offset"] <= JOIN]
+        if len(anchors) != 1:
+            return {}
+        anchor = anchors[0]
+        choices = []
+        for face in options[side]:
+            far = g._meet(a, b, face.start, face.end)
+            if (far is None or dist(far, points[vertex]) > snap
+                    or max(anchor.support(far)) > JOIN or face.support(far)[0] > JOIN):
+                continue
+            choices.append((face, far))
+        anchored.append(choices)
+    plans = []
+    for (first, a), (second, b) in product(*anchored):
+        corner = g._meet(first.start, first.end, second.start, second.end)
+        if corner is None or dist(corner, points[i]) > 1.6*snap:
+            continue
+        if any(max(face.support(corner)) > JOIN or face.run_support(far, corner)["gaps"]
+               for face, far in ((first, a), (second, b))):
+            continue
+        plans.append({left: first, right: second})
+    return plans[0] if len(plans) == 1 else {}
+
+
+def _align(points, edges, original, evidence, snap, notes=None, disputed_joins=None):
     # Preserve verified sides and avoid promoting ambiguous or conflicting plans.
-    options = [evidence.candidates(a, b, snap, not edges[i]["ambiguous"])
+    options = [evidence.candidates(a, b, snap, not edges[i]["ambiguous"], notes)
                for i, (a, b) in enumerate(zip(points, points[1:]+points[:1]))]
     chosen, central = {}, set()
     for i, edge in enumerate(edges):
@@ -123,6 +208,24 @@ def _align(points, edges, original, evidence, snap):
             if j in chosen and chosen[j] is not face:
                 return points
             chosen[j] = face
+    # Evaluate each isolated pair even if an unrelated wall has a good
+    # three-face plan. A tie-in needs two independently verified flanks.
+    for i, edge in enumerate(edges):
+        if not (edge["ambiguous"] and edges[i-1]["ambiguous"]):
+            continue
+        flank_disputed = edges[i-2]["ambiguous"] or edges[(i+1) % len(edges)]["ambiguous"]
+        plan = {} if flank_disputed else _junction(i, points, options, snap)
+        if not plan:
+            if (notes is not None and (options[i-1] or options[i])
+                    and i not in chosen and (i-1) % len(points) not in chosen):
+                notes.add("junction_tie_in_unverified")
+                if disputed_joins is not None:
+                    disputed_joins.add(i)
+            continue
+        if any(j in chosen and chosen[j] is not face for j, face in plan.items()):
+            return points
+        chosen.update(plan)
+        central.update(plan)
     if not chosen:
         return points
     candidate = v8._reconstruct(points, {i: g._line(f.start, f.end)[1:] for i, f in chosen.items()
@@ -145,17 +248,17 @@ def _align(points, edges, original, evidence, snap):
     return candidate
 
 
-def refine(fitted, original, evidence, segments, raster, policy, locked):
+def refine(fitted, original, evidence, segments, raster, policy, locked, *, disputed_joins=None):
     """Work on a copy of v8. No replacement of open, unsafe or disputed geometry."""
     points, edges, warnings = fitted
     notes = set(warnings)
     edges = [dict(e) for e in edges]
     snap = g._max_shift(evidence.bounds)
-    issues = evidence.dimensions.compare(points)["issues"]
+    issues = evidence.dimensions.compare(points, report_limits=True)["issues"]
     blocked = {"component_conflict", "fitting_rejected", "local_fitting_limited", "boundary_continuity_ambiguous"}
     if policy == "inner_parapet" and not (locked or issues or notes & blocked) and any(e["ambiguous"] for e in edges):
-        candidate = _align(points, edges, original, evidence, snap)
-        if candidate is not points and not evidence.dimensions.compare(candidate)["issues"]:
+        candidate = _align(points, edges, original, evidence, snap, notes, disputed_joins)
+        if candidate is not points and not evidence.dimensions.compare(candidate, report_limits=True)["issues"]:
             # Never lose support at the far join. A raster vote for a nearby
             # parallel cannot resolve the layer without both terminations.
             winding = 1 if g._area(points) > 0 else -1

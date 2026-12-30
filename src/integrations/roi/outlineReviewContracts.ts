@@ -121,7 +121,7 @@ const continuation = step.extend({
 const edgeIndex = count.max(127);
 const areaDifference = z.object({ added_px2: finite.nonnegative(), removed_px2: finite.nonnegative() }).strict();
 const ring = z.array(point).min(3).max(128);
-const proposal = outlineResponseSchema.innerType().shape.proposals.element.extend({
+const proposal = outlineResponseSchema.innerType().shape.proposals.element.omit({ checks: true }).extend({
   points: ring.refine(points => unique(points.map(p => [p.x, p.y].join(","))), "Repeated vertex"),
   proposed_points: ring, warnings, inferred_edges: z.array(edgeIndex).max(128),
   area_vs_fitted: areaDifference, area_vs_proposed: areaDifference,

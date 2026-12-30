@@ -22,3 +22,19 @@ export function outlineResponse(request: OutlineRequest, points = steppedOutline
     run: { model: "gemini-4-argon", prompt_version: "roof-outline-v1", algorithm_version: "test", settings: {},
       duration_ms: 10, cached: false, provider_attempts: 1 } };
 }
+
+export function measuredResponse(request: OutlineRequest): OutlineResponse {
+  const original = [{ x: 180, y: 100 }, { x: 375, y: 100 }, { x: 375, y: 110 }, { x: 380, y: 110 },
+    { x: 380, y: 280 }, { x: 375, y: 280 }, { x: 375, y: 300 }, { x: 180, y: 300 }];
+  const result = outlineResponse(request, original);
+  result.run.algorithm_version = "source-supported-outline-v9";
+  result.status = "needs_review";
+  result.warnings = ["dimension_continuation_unresolved"];
+  const points = [original[0], { x: 380, y: 100 }, { x: 380, y: 300 }, original[7]];
+  result.measured_alternative = {
+    points, wall_edge: 1, projections: [{ edge: 1, vertex: 2, length_px: 20 }],
+    dimensions: [{ value: 2000, unit: "unknown" }, { value: 2000, unit: "unknown" }],
+    edges: points.map((_, index) => ({ index, support: index === 1 ? 0.9 : 1, source: "vector", ambiguous: index === 1 })),
+  };
+  return result;
+}

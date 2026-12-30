@@ -6,3 +6,9 @@ export const OUTLINE_APPEARANCE = {
   acceptedFillOpacity: 0.06,
   proposedFillOpacity: 0.12,
 } as const;
+
+export const OUTLINE_CHECKS = {
+  construction: { label: "Wall and scope", color: "#c2410c", dash: "7 4" },
+  continuation: { label: "Inferred span", color: "#6d28d9", dash: "3 3" },
+  positioning: { label: "Fine positioning", color: "#0f766e", dash: "1 6" },
+} as const;

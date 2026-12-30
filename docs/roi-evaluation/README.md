@@ -47,6 +47,10 @@ production entry point.
 The [Production v9 comparison](production-v9.md) tests selected construction
 checks in the existing single-generation outline workflow. It includes a
 replay using identical v8 replies and a separate fresh v8 and v9 benchmark.
+The [Phase 13 independent validation guide](phase13-independent-validation.md)
+covers the separate ten-project pack and scores three configurations
+against the supplied reference exteriors. Only the capture command can
+make paid calls.
 
 For subsequent direct CAD work, use the [Phase 1 insulation boundary
 specification](../Insulation-Boundary-Interpretation.md) to interpret the source

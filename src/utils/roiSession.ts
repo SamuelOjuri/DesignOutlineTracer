@@ -3,7 +3,7 @@ import type { AnnotationKind, Box2D, DetectionRequest, DetectionRun, PageDrawing
 import { validateBox } from "./roiCoordinates";
 import { penetrationAssociationWarnings } from "./penetrationAssociation";
 import { penetrationFootprint } from "./penetrationOpenings";
-import type { OutlineResponse } from "@/types/outline";
+import type { OutlineResponse, WallChoice } from "@/types/outline";
 import type { OutlineReviewApplication } from "@/types/outlineReview";
 import { cloneOutlineDrawing, prepareOutlineApplication } from "./outlineSession";
 import { captureOutlineReview } from "./outlineReviewHistory";
@@ -26,7 +26,8 @@ export type RoiSessionAction =
   | { type: "activate"; source: RenderedPdfPage; scale: DrawingScale }
   | { type: "select"; page_id: string | null }
   | { type: "drawing"; page_id: string; drawing: PageDrawing }
-  | { type: "apply_outline"; page_id: string; result: OutlineResponse; replace_outline_ids: string[]; review?: OutlineReviewApplication }
+  | { type: "apply_outline"; page_id: string; result: OutlineResponse; replace_outline_ids: string[];
+      review?: OutlineReviewApplication; wallChoice?: WallChoice }
   | { type: "undo_outline"; page_id: string }
   | { type: "add"; page_id: string; annotation: RoiAnnotation }
   | { type: "review"; page_id: string; id: string; patch: ReviewPatch }
@@ -221,7 +222,7 @@ export function roiSessionReducer(state: RoiSessionState, action: RoiSessionActi
 
   if (action.type === "apply_outline") {
     if (pageId !== state.active_page_id) return state;
-    const prepared = prepareOutlineApplication(page, action.result, action.replace_outline_ids, action.review);
+    const prepared = prepareOutlineApplication(page, action.result, action.replace_outline_ids, action.review, action.wallChoice);
     if (!prepared.drawing || !prepared.generated || prepared.error) return state;
     const revision = page.revision + 1;
     const reviews = action.review ? [...(page.outline_reviews ?? []),

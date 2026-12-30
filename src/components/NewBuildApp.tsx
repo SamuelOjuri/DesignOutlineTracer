@@ -396,6 +396,7 @@ export const NewBuildApp = () => {
             outlineTargetId={roiClient.enabled ? outlineRoiId : undefined}
             outlineProposals={outlineDetection.proposals}
             outlineComparison={outlineDetection.comparison}
+            wallComparison={outlineDetection.wallComparison}
             outlineFocus={outlineFocus?.requestId === outlineDetection.result?.request_id ? outlineFocus?.bounds : undefined}
             vectorSegments={activePage?.source.vector_segments}
             outlineGeneration={outlineGeneration}
@@ -495,6 +496,8 @@ export const NewBuildApp = () => {
           notes={outlineNotes} onNotesChange={setOutlineNotes} result={outlineDetection.result}
           sourceCanvas={pdfCanvas} calibration={calibration} onCalibrationChange={setKnownDistance}
           requestReview={outlineDetection.requestReview}
+          wallChoice={outlineDetection.wallComparison?.selection} chooseWall={outlineDetection.chooseWall}
+          zoomToWall={bounds => setOutlineFocus({ requestId: outlineDetection.result.request_id, bounds })}
           reviewControls={roiClient.outlineReviewEnabled ? {
             review: outlineDetection.review, select: outlineDetection.select, stop: outlineDetection.stop,
             zoom: bounds => setOutlineFocus({ requestId: outlineDetection.result.request_id, bounds }),

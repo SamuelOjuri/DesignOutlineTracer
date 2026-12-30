@@ -144,7 +144,7 @@ class OutlineService:
             "overview_supplied": callable(getattr(service.provider, "generate_with_context", None)),
         }
         if construction:
-            settings.update(construction_hash=digest(data["construction"]), max_attempts=1,
+            settings.update(construction_hash=digest(data["construction"]), max_attempts=1, fitting_revision=11,
                             outline_v9_prompt=service.settings.outline_v9_prompt)
         key = digest({"task": "roof_outline", "source_hash": request.source_image_hash,
                       "model": service.settings.model, "schema_version": "outline-1",
@@ -248,6 +248,7 @@ class OutlineService:
                     roi_id=request.roi.id, roi_annotation_revision=request.roi.revision,
                     boundary_policy=request.boundary_policy, status=result["status"],
                     proposals=[{"id": f"outline_{uuid4().hex}", **proposal} for proposal in result["proposals"]],
+                    measured_alternative=result.get("measured_alternative"),
                     warnings=result["warnings"], crop=crop,
                     run=OutlineRun(model=service.settings.model,
                                    prompt_version=(outline_v9.PROMPT_VERSION if settings.get("outline_v9_prompt") == "v9"

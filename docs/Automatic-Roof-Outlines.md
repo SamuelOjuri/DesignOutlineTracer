@@ -325,13 +325,66 @@ original model input. The app still sends the local linework and measurements
 to the backend for fitting. Either setting uses a single generation
 with no automatic retry. It checks dimensions against the proposed joins
 and looks for ambiguous inner parapet lines that terminate at drawn corners.
-Orange dashed edges identify disputed joins, uncertain continuations and
-conflicting measurements. Check the drawing before applying an outline.
 These pixel checks leave calibration and export scale unchanged.
 
+### Checking the final outline in v9
+
+Fitting revision 11 checks the final perimeter even when no vertices moved.
+It uses the original source image, PDF lines and witnessed dimensions. The
+check leaves both the fitted coordinates and the measured alternative alone.
+An unbroken line can still follow the wrong wall face. Confirm the construction
+detail before using the outline.
+
+| Overlay | What to check |
+|---|---|
+| Orange dashes | Confirm which layer bounds the insulation or whether a return changes its extent. |
+| Violet dashes | Check the missing or projected length against the drawing and wall detail. |
+| Teal dots | Check the exact position of a line or turn. |
+| Circle | Inspect the marked corner where the two edges meet. |
+
+Each entry identifies its evidence, explains the issue and suggests a designer
+action. **Zoom** frames the corresponding span on the source drawing. It does
+not apply the outline or request another generation. The measured preview has
+its own join markers and projected lengths. Switching to it hides checks that
+refer to the original ring.
+
+Each v9 proposal now includes `checks`. Each check records its warning code,
+category, source, reason and action. Its zero-based `edge` runs from vertex
+`i` to `(i + 1) % n` on the fitted `points`. The `start` and `end` fractions
+locate the disputed interval. An optional `vertex` identifies the affected
+end. The existing `edges[].ambiguous` flag still counts the whole edge for
+the published corridor metric. For visible coverage, take the union of the
+check intervals on each edge before adding lengths. V8 retains its existing
+whole-edge display and response format.
+
+### Comparing a measured wall in v9
+
+For a single inner-parapet outline, v9 can offer a second interpretation of
+one disputed wall. It needs two independent, consistent dimensions tied to
+four distinct drawn faces. The fitter intersects the faces at their actual
+angles and checks the complete perimeter against both the model and fitted
+outlines. It rejects excessive changes in area or displacement, overlong
+projections, and steps supported by terminating returns. A projection is
+limited to 35% of the drawn face and at most 48 source pixels.
+
+**Zoom to both options** frames the two perimeters together. The original
+appears first. Violet circles mark the measured joins and violet dashes show
+inferred lengths. Green stripes show where the measured option adds insulation
+and red cross-hatching shows where it removes insulation. Check whether the
+boards continue through the disputed section. Choose **Keep original outline**
+if the detail is unclear. **Continue along measured wall** previews the other
+interpretation. **Use outline** applies the chosen perimeter and **Undo generated
+outline** restores the previous drawing. Comparing the two uses no extra model call.
+
+The fitter also tests a disputed hip and existing wall together when both
+adjoining faces are independently anchored. The two runs must end at the
+same intersection. A gap or several competing intersections still need review.
+
 If the separate review feature is enabled, **Request AI review** starts the
-optional review for a v9 proposal. That action can send additional evidence
-and incur extra charges. Applying the original proposal requires no review call.
+optional review for the fitted original. The review can send additional
+evidence and incur extra charges. When comparing two wall options, select
+**Keep original outline** to reveal the review button. Applying either
+outline requires no review call.
 
 ## Optional review in Step 3
 
@@ -398,6 +451,16 @@ per-user access control.
    Do not reset persisted budgets. The evaluation commands remain independent.
 
 ## Verification and remaining evaluation
+
+Run `npm run test:outlines` for the offline outline regression suite. Use
+`npm run test:outlines -- --development` to include the private drawings and
+saved model replies. See [Phase 12 regression checks](roi-evaluation/phase12-regression.md)
+for prerequisites, failure conditions and how to read the results.
+
+Use the [Phase 13 validation runner](roi-evaluation/phase13-independent-validation.md)
+for the independent A/B/C comparison. It freezes input regions before capture
+and scores the results against the supplied reference files. The audit,
+input checks and scoring all run offline.
 
 Offline tests cover crop transforms, stepped and rotated geometry, line fitting,
 ambiguous faces, topology rejection, ROI containment, request ownership, shared

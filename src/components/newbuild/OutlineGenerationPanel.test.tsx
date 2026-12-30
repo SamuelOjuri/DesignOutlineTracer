@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 import type { OutlineResponse } from "@/types/outline";
 import type { PageSession } from "@/types/roi";
 import { syntheticPage, syntheticAnnotation } from "@/test/roi";
+import { measuredResponse, outlineRequest } from "@/test/outline";
+import { measuredProposals } from "@/utils/outlineSession";
 import { OutlineGenerationPanel, type OutlineGenerationPanelProps } from "./OutlineGenerationPanel";
 import { OutlineProposalOverlay } from "./OutlineProposalOverlay";
 
@@ -59,6 +61,82 @@ it("shows v9 dimension warnings and offers a separate review action", async () =
   await user.click(screen.getByRole("button", { name: "Request AI review" }));
   expect(callbacks.requestReview).toHaveBeenCalledOnce();
   expect(callbacks.apply).not.toHaveBeenCalled();
+});
+
+it("draws and zooms to the recorded fitted span and corner, with a specific check and action", async () => {
+  const user = userEvent.setup();
+  const check = { edge: 3, vertex: 0, start: .75, end: 1, category: "continuation" as const,
+    source: "dimension" as const, code: "dimension_projection_limit",
+    reason: "The wall stops 50 px short of this join.", action: "Check the far wall in the section detail." };
+  const position = { edge: 1, start: .25, end: .3, category: "positioning" as const,
+    source: "vector" as const, code: "boundary_position_unverified",
+    reason: "The PDF line is offset.", action: "Check the precise line position." };
+  const warnings = [check.code, position.code, "outline_repaired"];
+  const proposal = { ...result.proposals[0], proposed_points: points.map(p => ({ ...p, x: p.x + 10 })), warnings,
+    checks: [check, position], edges: result.proposals[0].edges.map(e => ({ ...e, ambiguous: e.index % 2 === 1 })) };
+  const callbacks = props({ result: { ...result, proposals: [proposal], warnings }, zoomToWall: vi.fn() });
+  const { container } = render(<>
+    <OutlineGenerationPanel {...callbacks} />
+    <OutlineProposalOverlay proposals={[proposal]} width={800} height={600} displayScale={2} />
+  </>);
+  expect(screen.getByText("Corner 1 · Dimension")).toBeVisible();
+  expect(screen.getByText(`${check.reason} ${check.action}`)).toBeVisible();
+  expect(screen.getByText("Fine positioning")).toBeVisible();
+  expect(screen.queryByText(/ends too far from the highlighted join/)).toBeNull();
+  expect(screen.getByText(/perimeter crossed itself/)).toBeVisible();
+  expect(container.querySelectorAll("[data-outline-check]")).toHaveLength(2);
+  expect(container.querySelectorAll("[data-outline-edge][stroke-dasharray]")).toHaveLength(0);
+  const line = container.querySelector('[data-check-edge="3"] line[stroke-dasharray]');
+  expect(line).toHaveAttribute("x1", "200");
+  expect(line).toHaveAttribute("y1", "150");
+  expect(line).toHaveAttribute("y2", "100");
+  const join = container.querySelector('[data-check-vertex="0"]');
+  expect(join).toHaveAttribute("cx", "200");
+  expect(join).toHaveAttribute("cy", "100");
+  expect(join).toHaveAttribute("r", "3");
+  expect(container.querySelector('[data-check-category="positioning"] line[stroke-dasharray]')).toHaveAttribute("stroke-dasharray", "1 6");
+  await user.click(screen.getByRole("button", { name: /Zoom to Corner 1/ }));
+  expect(callbacks.zoomToWall).toHaveBeenCalledWith({ left: 200, top: 100, right: 200, bottom: 150 });
+  expect(callbacks.apply).not.toHaveBeenCalled();
+});
+
+it("compares the whole measured wall with its two joins and only the projected part of a face", async () => {
+  const user = userEvent.setup();
+  const original = measuredResponse(outlineRequest(props().page));
+  original.proposals[0].checks = [{ edge: 5, vertex: 6, start: 0, end: 1, category: "continuation", source: "dimension",
+    code: "dimension_continuation_unresolved", reason: "The wall ends early.", action: "Verify the return." }];
+  const callbacks = props({ result: original, chooseWall: vi.fn(), zoomToWall: vi.fn() });
+  const { container, rerender } = render(<>
+    <OutlineGenerationPanel {...callbacks} />
+    <OutlineProposalOverlay proposals={original.proposals} wallComparison={{ original }} width={800} height={600} />
+  </>);
+  expect(screen.getByText(/both recesses at board level/)).toBeVisible();
+  expect(screen.getByText(/Check the projected lengths.*20\.00 px/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Use outline" })).toBeDisabled();
+  expect(container.querySelectorAll("[data-wall-join]")).toHaveLength(2);
+  expect(container.querySelector('[data-check-edge="5"]')).toBeInTheDocument();
+  expect(screen.getByText("The wall ends early. Verify the return.")).toBeVisible();
+  expect(container.querySelectorAll("[data-scope-difference]")).toHaveLength(2);
+  const projected = container.querySelector("[data-projected-length]");
+  expect(projected).toHaveAttribute("y1", "300");
+  expect(projected).toHaveAttribute("y2", "280");
+  expect(screen.getByRole("img", { name: /Original outline/ })).toHaveAttribute("viewBox", "0 0 800 600");
+  await user.click(screen.getByRole("button", { name: "Zoom to both options" }));
+  expect(callbacks.zoomToWall).toHaveBeenCalledWith({ left: 180, top: 100, right: 380, bottom: 300 });
+  await user.click(screen.getByRole("radio", { name: /Continue along measured wall/ }));
+  expect(callbacks.chooseWall).toHaveBeenCalledWith("measured");
+  expect(callbacks.apply).not.toHaveBeenCalled();
+  rerender(<>
+    <OutlineGenerationPanel {...callbacks} wallChoice="measured" />
+    <OutlineProposalOverlay proposals={measuredProposals(original)} wallComparison={{ original, selection: "measured" }}
+      width={800} height={600} />
+  </>);
+  expect(screen.getByRole("img", { name: /Measured outline/ })).toHaveAttribute("viewBox", "0 0 800 600");
+  expect(container.querySelectorAll("[data-outline-edge]")).toHaveLength(4);
+  expect(container.querySelectorAll("[data-outline-check], [data-outline-edge][stroke-dasharray]")).toHaveLength(0);
+  expect(container.querySelector("[data-projected-length]")).toBeInTheDocument();
+  expect(screen.queryByText(/The wall ends early/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Use outline" })).toBeEnabled();
 });
 
 it("preserves existing outlines by default and passes only explicitly selected replacements", async () => {

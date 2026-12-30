@@ -156,6 +156,9 @@ configuration. No additional live comparison is authorised by this record.
 
 ### Reproduce offline
 
+The [Phase 12 suite](phase12-regression.md) checks both December v8 batches,
+the full v9 replies and earlier archives against the current fitter and editor.
+
 From the repository root with the private inputs and captures available,
 run the following in PowerShell. The replay and control commands each print
 a new directory. The score command can also read either new directory.

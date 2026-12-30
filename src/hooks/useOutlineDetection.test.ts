@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRoiClient, RoiApiError } from "@/integrations/roi/client";
 import { syntheticAnnotation, syntheticPage } from "@/test/roi";
-import { outlineResponse } from "@/test/outline";
+import { measuredResponse, outlineResponse } from "@/test/outline";
 import type { OutlineBoundaryPolicy, OutlineResponse } from "@/types/outline";
 import type { OutlineReviewResponse, OutlineReviewResult, OutlineReviewStart } from "@/types/outlineReview";
 import { outlineReviewResponseSchema } from "@/integrations/roi/outlineReviewContracts";
@@ -49,6 +49,86 @@ function terminal(start: OutlineReviewStart, status: OutlineReviewResult["status
 
 describe("explicit outline requests", () => {
   afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+  it("previews one wall at a time, requires a current choice and undoes it without another call", async () => {
+    vi.stubEnv("VITE_OUTLINE_V9_ENABLED", "true");
+    vi.stubEnv("VITE_OUTLINE_REVIEW_ENABLED", "true");
+    const hook = setup();
+    hook.detect.mockImplementation(async request => measuredResponse(request));
+    const current = () => hook.result.current.outline;
+    await act(() => current().generate());
+    const original = current().result;
+    expect(current().proposals).toBe(original.proposals);
+    expect(current().apply([])).toMatch(/Choose a wall/);
+    act(() => current().chooseWall("original"));
+    const stale = current().apply;
+    const staleReview = current().requestReview;
+    expect(staleReview).toBeDefined();
+    act(() => current().chooseWall("measured"));
+    expect(current().requestReview).toBeUndefined();
+    act(() => staleReview());
+    expect(stale([])).toMatch(/Generate/);
+    expect(current().result).toBe(original);
+    expect(current().proposals[0].points).toEqual(original.measured_alternative.points);
+    const { session } = hook.result.current;
+    expect(session.getActivePage().drawing.outlines).toHaveLength(0);
+    act(() => expect(current().apply([])).toBeNull());
+    expect(session.getActivePage().drawing.outlines[0].points).toEqual(original.measured_alternative.points);
+    act(() => current().undo());
+    expect(session.getActivePage().drawing.outlines).toHaveLength(0);
+    expect(hook.detect).toHaveBeenCalledOnce();
+    expect(hook.start).not.toHaveBeenCalled();
+    await act(() => current().generate());
+    expect(current().wallComparison.selection).toBeUndefined();
+    act(() => current().chooseWall("original"));
+    act(() => expect(current().apply([])).toBeNull());
+    expect(session.getActivePage().drawing.outlines[0].points).toHaveLength(8);
+  });
+
+  it("checks the measured option against the accepted ROI before showing it", async () => {
+    vi.stubEnv("VITE_OUTLINE_V9_ENABLED", "true");
+    const hook = setup();
+    hook.detect.mockImplementationOnce(async request => {
+      const result = measuredResponse(request);
+      result.measured_alternative.points[1].x = 799;
+      return result;
+    });
+    await act(() => hook.result.current.outline.generate());
+    expect(hook.result.current.outline.result).toBeNull();
+    expect(hook.result.current.outline.feedback?.error).toMatch(/outside/);
+    expect(hook.result.current.session.getActivePage().drawing.outlines).toHaveLength(0);
+  });
+
+  it("ignores a cancelled v9 comparison after a replacement has been applied and undone", async () => {
+    vi.stubEnv("VITE_OUTLINE_V9_ENABLED", "true");
+    vi.stubEnv("VITE_OUTLINE_REVIEW_ENABLED", "true");
+    const hook = setup();
+    const current = () => hook.result.current.outline;
+    let finish!: () => void;
+    hook.detect.mockImplementationOnce(request => new Promise(resolve => {
+      finish = () => resolve(measuredResponse(request));
+    })).mockImplementationOnce(async request => measuredResponse(request));
+    let first!: Promise<void>;
+    await act(async () => { first = current().generate(); });
+    act(() => current().cancel());
+    expect(hook.detect.mock.calls[0][1]?.aborted).toBe(true);
+    await act(() => current().generate());
+    expect(current().wallComparison?.selection).toBeUndefined();
+    act(() => current().chooseWall("measured"));
+    const staleApply = current().apply;
+    const { session } = hook.result.current;
+    expect(session.getActivePage().drawing.outlines).toHaveLength(0);
+    act(() => expect(current().apply([])).toBeNull());
+    expect(session.getActivePage().drawing.outlines[0].points).toHaveLength(4);
+    act(() => current().undo());
+    await act(async () => { finish(); await first; });
+    expect(current().result).toBeNull();
+    expect(current().wallComparison).toBeUndefined();
+    expect(staleApply([])).toMatch(/Generate/);
+    expect(session.getActivePage().drawing.outlines).toHaveLength(0);
+    expect(hook.detect).toHaveBeenCalledTimes(2);
+    expect(hook.start).not.toHaveBeenCalled();
+  });
 
   it("only opens opted-in evidence on demand and cancels stale work when switching page", async () => {
     const file = new File(["original"], "roof.pdf");

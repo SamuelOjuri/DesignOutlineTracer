@@ -1,5 +1,5 @@
 import polygonClipping, { type Polygon } from "polygon-clipping";
-import type { OutlineProposal, OutlineResponse } from "@/types/outline";
+import type { OutlineProposal, OutlineResponse, WallChoice } from "@/types/outline";
 import type { OutlineReviewApplication, OutlineReviewResult } from "@/types/outlineReview";
 import type { Box2D, PageDrawing, PagePolygon, PageSession } from "@/types/roi";
 import type { Point } from "@/types/roof";
@@ -36,6 +36,14 @@ export function validOutlineRing(points: Point[]): boolean {
   return true;
 }
 
+/** Preserve the immutable component identity and model points in both previews. */
+export function measuredProposals(response: OutlineResponse): OutlineProposal[] {
+  const measured = response.measured_alternative;
+  const { id, proposed_points } = response.proposals[0];
+  return [{ id, proposed_points, points: measured.points, edges: measured.edges,
+    warnings: measured.projections.length ? ["inferred_boundary_segments"] : [] }];
+}
+
 export function outlineResponseError(page: PageSession, response: OutlineResponse): string | null {
   const parent = page.annotations.find(a => a.id === response.roi_id && a.kind === "roof_roi"
     && a.review_status === "accepted" && a.validity === "current");
@@ -45,7 +53,12 @@ export function outlineResponseError(page: PageSession, response: OutlineRespons
   const { source_width: width, source_height: height } = page.source;
   if (response.crop.x < 0 || response.crop.y < 0 || response.crop.x + response.crop.width > width + EPSILON
     || response.crop.y + response.crop.height > height + EPSILON) return "The outline response has an invalid crop.";
-  return proposalGeometryError(page, parent.box_2d, response.proposals);
+  const invalid = proposalGeometryError(page, parent.box_2d, response.proposals);
+  if (invalid || !response.measured_alternative) return invalid;
+  if (response.proposals.length !== 1 || response.status !== "needs_review" || response.boundary_policy !== "inner_parapet") {
+    return "The measured wall does not match this roof.";
+  }
+  return proposalGeometryError(page, parent.box_2d, measuredProposals(response));
 }
 
 function proposalGeometryError(page: PageSession, box: Box2D, proposals: OutlineProposal[]): string | null {
@@ -111,15 +124,19 @@ export function cloneOutlineDrawing(drawing: PageDrawing): PageDrawing {
 
 /** Build one atomic scope replacement. Never silently overwrite an unrelated roof. */
 export function prepareOutlineApplication(page: PageSession, response: OutlineResponse, replacementIds: readonly string[],
-  review?: OutlineReviewApplication): {
+  review?: OutlineReviewApplication, wallChoice?: WallChoice): {
   drawing: PageDrawing | null; error: string | null; generated?: PagePolygon[];
 } {
   const reject = (error: string) => ({ drawing: null, error });
   const invalid = review ? outlineReviewError(page, response, review.result) : outlineResponseError(page, response);
   if (invalid) return reject(invalid);
   if (!response.proposals.length || !["complete", "needs_review"].includes(response.status)) return reject("There is no usable outline to apply.");
+  if (response.measured_alternative && !review && !wallChoice) return reject("Choose a wall interpretation before applying.");
+  if (wallChoice === "measured" && (!response.measured_alternative || review)) return reject("The measured option is unavailable.");
   let proposals = response.proposals;
-  if (review && review.selection !== "original") {
+  if (wallChoice === "measured") {
+    proposals = measuredProposals(response);
+  } else if (review && review.selection !== "original") {
     if (review.selection !== "reviewed" || review.result.status !== "revised") return reject("Choose an available outline before applying.");
     proposals = review.result.proposals;
   }
@@ -135,7 +152,7 @@ export function prepareOutlineApplication(page: PageSession, response: OutlineRe
         .some(region => polygonClipping.intersection(region, polygon(hole.points)).length));
     // Rebuilding a shared opening from the chosen rings alone would fill its
     // portion on a roof the designer did not select for replacement.
-    if (review && affectedHoles.some(hole => unaffected.some(other => hole.outline_id === other.id
+    if ((review || wallChoice === "measured") && affectedHoles.some(hole => unaffected.some(other => hole.outline_id === other.id
       || polygonClipping.intersection(polygon(hole.points), polygon(other.points)).length))) {
       return reject("The proposal affects a cutout on an unselected roof. Check the region before applying.");
     }

@@ -17,6 +17,8 @@ from backend.app.main import PREFIX, create_app
 from backend.app.outline_service import model_schema, parse_model_outline
 from test_api import FakeProvider, TOKEN, ROOF
 from test_images import image_bytes
+from test_outline_abutment import STEPPED, line, measured_sheet
+from backend.app.outline_geometry import prepare_outline_crop
 
 
 POLYGON = {"polygons": [{"points": [
@@ -92,6 +94,7 @@ class OutlineApiTests(unittest.IsolatedAsyncioTestCase):
         self.service.settings = self.service.settings.model_copy(update={"outline_v9_enabled": True})
         v8 = await self.generate()
         self.assertEqual(v8.json()["run"]["algorithm_version"], "source-supported-outline-v8")
+        self.assertNotIn("checks", v8.json()["proposals"][0])
         self.assertNotIn("B08", self.provider.calls[0][1])
         response = await self.generate(request_id="v9", construction=data)
         self.assertEqual(response.status_code, 200, response.text)
@@ -144,6 +147,37 @@ class OutlineApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.generate(construction={"version": "v9"})
         self.assertEqual(response.status_code, 502)
         self.assertEqual(len(self.provider.calls), 1)
+
+    async def test_measured_option_is_one_cached_choice_on_the_same_request(self):
+        self.service.settings = self.service.settings.model_copy(
+            update={"outline_v9_enabled": True, "outline_v9_prompt": "v8"})
+        roi = dict(id="roof", revision=1, box_2d=[250, 250, 500, 420])
+        crop = prepare_outline_crop(self.image, roi["box_2d"]).crop
+        data = measured_sheet(transform=lambda p: (300+p[0], 200+p[1]))
+        vectors = data["strokes"] + [line((444, 254), (444, 267)), line((444, 267), (450, 267)),
+                                    line((446, 336), (458, 336)), line((446, 336), (446, 368))]
+        points = [dict(x=(300+x-crop["x"])*1000/crop["width"], y=(200+y-crop["y"])*1000/crop["height"])
+                  for x, y in STEPPED]
+        self.provider.result = ProviderResult(json.dumps(dict(polygons=[dict(points=points)], roi_too_tight=False)))
+        args = dict(roi=roi, construction=data, vector_segments=vectors)
+        response = await self.generate(**args)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result["status"], "needs_review")
+        self.assertEqual(len(result["proposals"][0]["points"]), 8)
+        checks = result["proposals"][0]["checks"]
+        self.assertEqual({(c["edge"], c["vertex"], c["category"]) for c in checks if c["source"] == "dimension"},
+                         {(1, 1, "construction"), (5, 6, "continuation")})
+        self.assertEqual(len(result["measured_alternative"]["points"]), 4)
+        self.assertEqual(result["run"]["settings"]["fitting_revision"], 11)
+        cached = (await self.generate(**args, request_id="cached")).json()
+        self.assertTrue(cached["run"]["cached"])
+        self.assertEqual(cached["measured_alternative"], result["measured_alternative"])
+        self.assertEqual(cached["proposals"][0]["checks"], checks)
+        self.assertEqual(len(self.provider.calls), 1)
+        baseline = (await self.generate(request_id="baseline", roi=roi, vector_segments=vectors)).json()
+        self.assertNotIn("measured_alternative", baseline)
+        self.assertEqual(self.provider.calls[0], self.provider.calls[1])
 
     async def test_idempotency_cache_tracks_policy_notes_vectors_and_revisions(self):
         first = await self.generate()

@@ -382,6 +382,16 @@ test("generates a reviewable stepped outline, applies without filling its notch,
       run: { model: "gemini-4-argon", prompt_version: "roof-outline-v1", algorithm_version: "synthetic-fit",
         settings: {}, duration_ms: 10, cached: false, provider_attempts: 1 },
     };
+    if (payload.construction) {
+      response.run.algorithm_version = "source-supported-outline-v9";
+      response.run.settings.fitting_revision = 11;
+      response.warnings = response.proposals[0].warnings = ["dimension_projection_limit"];
+      response.proposals[0].checks = [{
+        edge: 2, vertex: 3, start: .75, end: 1, code: "dimension_projection_limit",
+        category: "continuation", source: "dimension", reason: "The wall stops short of this join.",
+        action: "Check the return at the corner.",
+      }];
+    }
     return route.fulfill({ headers, json: response });
   });
   await enterOutlineEditor(page);
@@ -408,7 +418,24 @@ test("generates a reviewable stepped outline, applies without filling its notch,
   expect(requests[0].roi.id).toBe(firstRoiId);
   expect(requests[0].vector_segments.length).toBeGreaterThan(0);
   expect(requests[0].source_image_hash).toBe(context!.source_image_hash);
-  await expect(overlay.locator('[data-uncertain="true"]')).toHaveCount(1);
+  if (process.env.VITE_OUTLINE_V9_ENABLED !== undefined) {
+    expect(Boolean(requests[0].construction)).toBe(process.env.VITE_OUTLINE_V9_ENABLED === "true");
+  }
+  if (requests[0].construction) {
+    const mark = overlay.locator('[data-check-edge="2"]');
+    await expect(mark.locator("line[stroke-dasharray]")).toHaveAttribute("x1", "230");
+    await expect(mark.locator("line[stroke-dasharray]")).toHaveAttribute("x2", "260");
+    await expect(mark.locator("[data-check-vertex]")).toHaveAttribute("cy", "200");
+    await expect(overlay.locator("[data-outline-edge][stroke-dasharray]")).toHaveCount(0);
+    const before = (await overlay.boundingBox())!.width;
+    await page.getByRole("button", { name: /Zoom to Corner 4/ }).click();
+    await expect.poll(async () => (await overlay.boundingBox())!.width).toBeGreaterThan(before);
+    await expect(mark.locator("[data-check-vertex]")).toBeInViewport();
+    expect(requests).toHaveLength(1);
+    await page.getByRole("button", { name: "Fit to screen", exact: true }).click();
+  } else {
+    await expect(overlay.locator('[data-uncertain="true"]')).toHaveCount(1);
+  }
   await page.getByRole("button", { name: "Zoom in", exact: true }).click();
   const sourceBounds = (await page.getByTestId("paint-source-canvas").boundingBox())!;
   const overlayBounds = (await overlay.boundingBox())!;

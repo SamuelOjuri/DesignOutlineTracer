@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { syntheticAnnotation, syntheticPage } from "@/test/roi";
-import { outlineRequest, outlineResponse } from "@/test/outline";
+import { measuredResponse, outlineRequest, outlineResponse } from "@/test/outline";
 import { initialRoiState, roiSessionReducer } from "@/utils/roiSession";
 import { createRoiClient } from "./client";
 
@@ -52,6 +52,23 @@ describe("outline API client", () => {
     fetcher.mockResolvedValueOnce(response({ ...outlineResponse(request), geometry_revision: 99 }));
     await expect(client.generateOutline(request)).rejects.toMatchObject({ code: "response_identity_mismatch" });
   });
+  it("requires a v9 request and valid measured edge, join and review metadata", async () => {
+    const { request, client, fetcher } = fixture();
+    const result = measuredResponse(request);
+    const input = { ...request, construction: { version: "v9" as const, labels: [], strokes: [] } };
+    fetcher.mockResolvedValueOnce(response(result));
+    await expect(client.generateOutline(request)).rejects.toMatchObject({ code: "response_identity_mismatch" });
+    fetcher.mockResolvedValueOnce(response(result));
+    await expect(client.generateOutline(input)).resolves.toEqual(result);
+    const wall = result.measured_alternative;
+    for (const invalid of [{ ...result, status: "complete" },
+      { ...result, measured_alternative: { ...wall, wall_edge: 4 } },
+      { ...result, measured_alternative: { ...wall, projections: [{ edge: 1, vertex: 0, length_px: 8 }] } },
+      { ...result, measured_alternative: { ...wall, projections: [{ edge: 1, vertex: 2, length_px: 49 }] } }]) {
+      fetcher.mockResolvedValueOnce(response(invalid));
+      await expect(client.generateOutline(input)).rejects.toMatchObject({ code: "invalid_contract" });
+    }
+  });
   it("rejects mismatched edge evidence and an inconsistent response status", async () => {
     const { request, client, fetcher } = fixture();
     const malformed = outlineResponse(request);
@@ -60,6 +77,34 @@ describe("outline API client", () => {
     await expect(client.generateOutline(request)).rejects.toMatchObject({ code: "invalid_contract" });
     fetcher.mockResolvedValueOnce(response({ ...outlineResponse(request), status: "no_outline" }));
     await expect(client.generateOutline(request)).rejects.toMatchObject({ code: "invalid_contract" });
+  });
+  it("validates fitted check intervals, join identity and full warning coverage on v9 only", async () => {
+    const { request, client, fetcher } = fixture();
+    const input = { ...request, construction: { version: "v9" as const, labels: [], strokes: [] } };
+    const result = outlineResponse(request);
+    const proposal = result.proposals[0];
+    const edge = proposal.points.length - 1;
+    const check = { edge, vertex: 0, start: .75, end: 1, category: "continuation" as const, source: "dimension" as const,
+      code: "dimension_projection_limit", reason: "The wall ends early.", action: "Check the join." };
+    result.run.algorithm_version = "source-supported-outline-v9";
+    result.run.settings.fitting_revision = 11;
+    result.status = "needs_review";
+    result.warnings = proposal.warnings = [check.code];
+    proposal.edges[edge].ambiguous = true;
+    proposal.checks = [check];
+    fetcher.mockResolvedValueOnce(response(result));
+    await expect(client.generateOutline(input)).resolves.toEqual(result);
+    fetcher.mockResolvedValueOnce(response(result));
+    await expect(client.generateOutline(request)).rejects.toMatchObject({ code: "response_identity_mismatch" });
+    const badChecks = [{ edge: edge + 1 }, { vertex: 1 }, { start: -.1 }, { end: .8 }, { end: .7 }, { end: 2 },
+      { source: "model" }, { category: "unknown" }, { action: "" }, { code: "unrecorded" }];
+    for (const invalid of [{ ...result, status: "complete" }, { ...result, warnings: [] },
+      { ...result, proposals: [{ ...proposal, checks: undefined }] },
+      { ...result, proposals: [{ ...proposal, checks: [] }] },
+      ...badChecks.map(patch => ({ ...result, proposals: [{ ...proposal, checks: [{ ...check, ...patch }] }] }))]) {
+      fetcher.mockResolvedValueOnce(response(invalid));
+      await expect(client.generateOutline(input)).rejects.toMatchObject({ code: "invalid_contract" });
+    }
   });
   it("does not dispatch aborted outline requests", async () => {
     const { request, client, fetcher } = fixture();

@@ -18,8 +18,8 @@ VALIDATION_ROOT = REPOSITORY / "docs/validation/Validation Data 15122026"
 DEVELOPMENT_ROOT = REPOSITORY / "docs/validation/Development"
 
 
-class Region(BaseModel):
-    """Designer-approved region. A box must come from the input plan independently."""
+class RegionScope(BaseModel):
+    """The input box is independent of the exterior selected for scoring."""
 
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     case_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
@@ -30,10 +30,6 @@ class Region(BaseModel):
     tags: list[str] = Field(default_factory=list)
     roof_ids: list[str] = Field(default_factory=list, max_length=8)
     combined_footprint: bool = False
-    mm_per_px: float = Field(gt=0)
-    tolerance_mm: float = Field(gt=0)
-    reviewer: str = Field(pattern=r"\S")
-    reviewed_on: date = Field(strict=False)
 
     @model_validator(mode="after")
     def check(self):
@@ -42,6 +38,15 @@ class Region(BaseModel):
                 len(set(self.roof_ids)) != len(self.roof_ids)):
             raise ValueError("select_roofs_or_combined_footprint")
         return self
+
+
+class Region(RegionScope):
+    """The earlier paired review protocol also requires a signed, calibrated selection."""
+
+    mm_per_px: float = Field(gt=0)
+    tolerance_mm: float = Field(gt=0)
+    reviewer: str = Field(pattern=r"\S")
+    reviewed_on: date = Field(strict=False)
 
 
 class Selection(BaseModel):
@@ -128,6 +133,7 @@ def _samples(root):
         if cohort == "unclassified":
             reasons.append("cohort_unconfirmed")
         row = dict(id=sid, project_group=group, split=sample["split"], cohort=cohort,
+                   reference_sha256=sha256(path.read_bytes()).hexdigest(),
                    category=sample.get("benchmark_category"), source_size=_source_size(sample),
                    benchmark_status=sample.get("benchmark_status"), eligible=not reasons, reasons=reasons)
         samples[sid] = row, document, sample
@@ -151,7 +157,9 @@ def _rings(sample, roof_ids, combined_footprint=False):
     # The raw roof sections and assembled footprint are alternatives, never additive.
     # Internal openings, CAD millimetres and net exteriors are out of scope.
     if combined_footprint:
-        footprint = sample["combined_footprint"]
+        footprint = sample.get("combined_footprint")
+        if not footprint:
+            raise ReferenceError("missing_combined_footprint")
         selected = footprint.get("components", [footprint])
     else:
         roofs = {roof["id"]: roof for roof in sample["roofs"]}
@@ -168,30 +176,38 @@ def _rings(sample, roof_ids, combined_footprint=False):
     return rings
 
 
+def validation_case(entry, region: RegionScope) -> tuple[dict, dict]:
+    """Only the first return value can enter the capture loop."""
+    row, document, sample = entry
+    if not row["eligible"] or row["id"] != region.sample_id:
+        raise ReferenceError("ineligible_validation_case")
+    page = sample["input"]
+    tags = [f"cohort:{row['cohort']}", *region.tags]
+    if row["category"]:
+        tags.append(row["category"])
+    case = dict(case_id=region.case_id, job_id=row["project_group"], split="held_out",
+                tags=tags, document=str(document), source_sha256=page["sha256"],
+                page_index=page["page_index"], source_size=row["source_size"],
+                source_rotation=page["rotation_deg"], roi_box=region.roi_box,
+                boundary_policy=region.boundary_policy, boundary_notes=region.boundary_notes)
+    ref = dict(rings=_rings(sample, region.roof_ids, region.combined_footprint),
+               approved=True, sample_id=region.sample_id)
+    return case, ref
+
+
 def load_validation(root: Path, manifest_path: Path) -> tuple[list[dict], dict]:
-    """Only return the input PDF and independently selected settings to the capture loop."""
     selection = Selection.model_validate(read_bounded_json(manifest_path))
     samples = _samples(root)
     cases, refs = [], {}
     for region in selection.cases:
         if region.case_id in refs or region.sample_id not in samples:
             raise ReferenceError("duplicate_or_unknown_validation_case")
-        row, document, sample = samples[region.sample_id]
-        if not row["eligible"] or row["cohort"] != selection.cohort:
+        entry = samples[region.sample_id]
+        if entry[0]["cohort"] != selection.cohort:
             raise ReferenceError("ineligible_validation_case")
-        page = sample["input"]
-        tags = [f"cohort:{selection.cohort}", *region.tags]
-        if row["category"]:
-            tags.append(row["category"])
-        cases.append(dict(case_id=region.case_id, job_id=row["project_group"], split="held_out",
-                          tags=tags, document=str(document), source_sha256=page["sha256"],
-                          page_index=page["page_index"], source_size=row["source_size"],
-                          source_rotation=page["rotation_deg"],
-                          roi_box=region.roi_box, boundary_policy=region.boundary_policy,
-                          boundary_notes=region.boundary_notes))
-        refs[region.case_id] = dict(rings=_rings(sample, region.roof_ids, region.combined_footprint),
-                                    approved=True, sample_id=region.sample_id,
-                                    reviewer=region.reviewer, reviewed_on=region.reviewed_on.isoformat(),
+        case, ref = validation_case(entry, region)
+        cases.append(case)
+        refs[region.case_id] = dict(ref, reviewer=region.reviewer, reviewed_on=region.reviewed_on.isoformat(),
                                     mm_per_px=region.mm_per_px, tolerance_mm=region.tolerance_mm)
     return cases, refs
 

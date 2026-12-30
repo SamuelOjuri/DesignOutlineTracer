@@ -358,6 +358,7 @@ export function createRoiClient(options: ClientOptions = {}) {
         signal, detectionTimeoutMs()));
       if (result.page_id !== input.page_id || result.request_id !== input.request_id
         || (input.construction && result.run.algorithm_version !== "source-supported-outline-v9")
+        || (!input.construction && (result.measured_alternative || result.proposals.some(p => p.checks)))
         || result.source_image_hash !== input.source_image_hash || result.roi_revision !== input.roi_revision
         || result.geometry_revision !== input.geometry_revision || result.roi_id !== input.roi.id
         || result.roi_annotation_revision !== input.roi.revision || result.boundary_policy !== input.boundary_policy) {

@@ -265,7 +265,7 @@ def _interval(values):
     return [sample[49], sample[1949]]
 
 
-def _compare(by_pair, candidate, baseline, regressions):
+def _compare(by_pair, candidate, baseline, regressions, *, include_assessments=True):
     grouped = defaultdict(list)
     for arms in by_pair.values():
         if baseline not in arms:
@@ -282,19 +282,24 @@ def _compare(by_pair, candidate, baseline, regressions):
         if worse:
             regressions.append(dict(pair_id=current["pair_id"], case_id=current["case_id"],
                                     arm=candidate, versus=baseline, metrics=worse))
+    fields = ("iou", "boundary_f1_2px", "boundary_f1_5px", "false_turns_2px", "lost_turns_2px",
+              "missing_components", "calls", "duration_ms", "cost_usd")
+    if include_assessments:
+        fields += ("manual_rebuild", "wrong_faces", "unflagged_material_errors", "silent_lost_returns")
+    else:
+        fields += ("false_turns_5px", "lost_turns_5px", "missing_area_px2", "excess_area_px2")
     deltas = {}
     for job, comparisons in grouped.items():
         delta = {}
-        for key in ("iou", "boundary_f1_2px", "boundary_f1_5px", "false_turns_2px", "lost_turns_2px",
-                    "missing_components", "calls", "duration_ms", "cost_usd", "manual_rebuild",
-                    "wrong_faces", "unflagged_material_errors", "silent_lost_returns"):
+        for key in fields:
             diffs = [a[key] - b[key] for a, b in comparisons if a.get(key) is not None and b.get(key) is not None]
             delta[key] = fmean(diffs) if len(diffs) == len(comparisons) else None
-        confirmed = all(a.get("confirmed_correct") and b.get("confirmed_correct") for a, b in comparisons)
-        if confirmed:
-            elapsed = median(a["elapsed_ms"] for a, b in comparisons)
-            base = median(b["elapsed_ms"] for a, b in comparisons)
-        delta["elapsed_saving_pct"] = 100 * (base - elapsed) / base if confirmed else None
+        if include_assessments:
+            confirmed = all(a.get("confirmed_correct") and b.get("confirmed_correct") for a, b in comparisons)
+            if confirmed:
+                elapsed = median(a["elapsed_ms"] for a, b in comparisons)
+                base = median(b["elapsed_ms"] for a, b in comparisons)
+            delta["elapsed_saving_pct"] = 100 * (base - elapsed) / base if confirmed else None
         deltas[job] = delta
     values = {key: [delta[key] for delta in deltas.values()] for key in next(iter(deltas.values()))}
     return {"by_job": deltas,
