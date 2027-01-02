@@ -34,8 +34,11 @@ approval are missing. Normal tests never load credentials or call a provider.
 The lock also pins `numpy`, `opencv-python-headless`, `shapely` and `pypdfium2`
 for the outline benchmark (`outline-capture`, `outline-score`,
 `outline-review`). See [outline-benchmark.md](outline-benchmark.md). That
-benchmark is the only reference module that imports `backend.app`, because it
-measures the app's own outline pipeline.
+benchmark, the [roof-area check trial](outline-area-check.md) and the
+[mask-to-outline](outline-mask-experiment.md) and
+[selective refinement](outline-selective-refinement.md) experiments and the
+[Neon and Carbon benchmark](neon-carbon-benchmark.md) import `backend.app`,
+because they measure the app's own outline pipeline.
 
 ## Reference Inputs And Profiles
 

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from .errors import OutputDiagnostic, RoiError, output_category
 from .gemini import OUTLINE_SYSTEM_PROMPT
+from .outline_area_check import OutlineAreaRecorder
 from .outline_geometry import ALGORITHM_VERSION, prepare_outline_crop, refine_outline_polygons
 from .outline_models import CachedOutline, ModelOutline, OutlineInput, OutlineResponse, OutlineRun
 from .parsing import decode_model_json, validation_detail
@@ -100,6 +101,7 @@ async def bounded_cpu(function, *args):
 class OutlineService:
     def __init__(self, service: RoiService):
         self.service = service
+        self.area_recorder = OutlineAreaRecorder(service)
 
     async def generate(self, owner: str, request: OutlineInput) -> OutlineResponse:
         service = self.service
@@ -236,6 +238,7 @@ class OutlineService:
                 raise RoiError("page_not_found", 404)
             page.outline_cache[key] = CachedOutline(response.model_copy(deep=True),
                                                    min(page.expires, service.clock() + service.settings.cache_ttl_seconds))
+            self.area_recorder.start(page, request, prepared.png, crop, POLICIES[request.boundary_policy], response)
             return response
         except TimeoutError:
             raise RoiError("provider_timeout", 504) from None

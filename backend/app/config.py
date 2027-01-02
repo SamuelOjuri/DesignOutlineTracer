@@ -38,6 +38,9 @@ class Settings(BaseModel):
     # "shapely" repairs model outlines and removes sub-snapping-radius artefacts before fitting.
     # Benchmarked: 2 extra usable outlines, identical results elsewhere (docs/roi-evaluation/outline-benchmark.md).
     outline_cleanup: Literal["none", "shapely"] = "shapely"
+    # "record" logs whether a second model outlines the same roof area; users see no change.
+    # Extra billable calls, limited to half of max_total_calls (docs/roi-evaluation/outline-area-check.md).
+    outline_area_check: Literal["off", "record"] = "off"
     # Constrain the reply to JSON without sending a schema (gemini-4-argon rejects response
     # schemas). Measured on outlines: 13/13 parsed vs 9/13 free-form (docs/roi-evaluation/outline-benchmark.md).
     json_mode: bool = True

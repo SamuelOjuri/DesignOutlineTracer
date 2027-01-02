@@ -120,6 +120,7 @@ If either port changes, update the corresponding setting. `localhost` and
 | `ROI_PENETRATION_CALL_TIMEOUT_SECONDS` | Backend | Deadline for each penetration model call, excluding provider-slot wait; defaults to `120` seconds. Retries share the overall scan deadline and call budget. |
 | `ROI_PENETRATION_CROP_CONCURRENCY` | Backend | Penetration crops dispatched per wave, from `1` to `8`; defaults to `4`. Queued waves stop at the annotation limit. |
 | `ROI_MAX_PROVIDER_CALLS` | Backend | Shared simultaneous model-call limit across ROI, outline, outlet and penetration operations; defaults to `4`, with a maximum of `16`. |
+| `ROI_OUTLINE_AREA_CHECK` | Backend | `off` (default) or `record`, which logs a second model's view of each outlined roof area without changing it. Adds billable calls; the [trial](docs/roi-evaluation/outline-area-check.md) recommends leaving it off. |
 | `ROI_PAGE_TTL_SECONDS` | Backend | Uploaded-page lifetime; defaults to `1800` seconds to allow room for long detections. |
 | `ROI_ALLOW_LIVE` | Backend | Set to `true` to permit model requests; defaults to `false` in code. |
 | `GOOGLE_API_KEY` | Backend | Server-side credential required for live detection. |

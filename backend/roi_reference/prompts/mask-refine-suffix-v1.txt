@@ -1,0 +1,2 @@
+
+The thin cyan outline drawn on the image is a draft of this area and is not part of the drawing. It can follow the wrong one of several parallel lines, miss a recess or include a neighbouring structure. Check every side against the drawing, correct what is wrong, and paint the corrected area. Do not show the cyan outline in the output.

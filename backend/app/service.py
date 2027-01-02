@@ -279,6 +279,20 @@ class RoiService:
         self.persist()
         return count
 
+    def reserve_background_call(self) -> bool:
+        """Count an unattended call toward the global limit, keeping half of it for user requests."""
+        self.refresh_budget()
+        if self.total_calls >= self.settings.max_total_calls // 2:
+            return False
+        self.call_times.append(self.clock())
+        self.total_calls = len(self.call_times)
+        self.persist()
+        return True
+
+    def page_is_live(self, page: PageRecord) -> bool:
+        return page.expires > self.clock() and any(
+            page is stored for session in self.sessions.values() for stored in session.pages.values())
+
     def completed_response(self, operation: Operation):
         if operation.response is not None:
             return operation.response

@@ -11,6 +11,7 @@ from google.genai import errors, types
 from .config import Settings
 from .errors import OutputDiagnostic, RoiError
 from .models import AcceptedRoi, SUBTYPES, Task
+from .outline_area_check import MASK_MODEL, AreaMask
 
 
 PROMPT_VERSIONS = {"roof_roi": "roof-roi-v3", "penetration": "penetration-v2",
@@ -22,6 +23,9 @@ OUTLET_SYSTEM_PROMPT = (PROMPTS / "outlet-system-v1.txt").read_text(encoding="ut
 PENETRATION_SYSTEM_PROMPT = (PROMPTS / "penetration-system-v1.txt").read_text(encoding="utf-8")
 TASK_PROMPTS = {task: (PROMPTS / f"{version}.txt").read_text(encoding="utf-8")
                 for task, version in PROMPT_VERSIONS.items()}
+
+API_ERRORS = {400: "unsupported_request_or_settings", 401: "authentication_failed", 403: "permission_denied",
+              404: "model_unavailable", 429: "rate_limited"}
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,37 @@ class GeminiProvider:
                                                context_image: bytes) -> ProviderResult:
         return await self._generate(image, prompt, schema, context_image, system_prompt=PENETRATION_SYSTEM_PROMPT)
 
+    async def generate_area_mask(self, canvas: bytes, prompt: str) -> AreaMask:
+        """One black-and-white picture of the roof area from the image model.
+
+        Uses generate_content because the Interactions client retries once even with attempts=1.
+        """
+        try:
+            response = await self.get_client().aio.models.generate_content(
+                model=MASK_MODEL,
+                contents=[types.Part.from_bytes(data=canvas, mime_type="image/png"), types.Part.from_text(text=prompt)],
+                config=types.GenerateContentConfig(
+                    response_modalities=["IMAGE"], image_config=types.ImageConfig(aspect_ratio="1:1", image_size="2K"),
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)),
+            )
+        except errors.APIError as error:
+            raise RoiError(API_ERRORS.get(error.code, "provider_unavailable"), 502) from None
+        except httpx.TimeoutException:
+            raise RoiError("provider_timeout", 504) from None
+        except (httpx.HTTPError, GoogleAuthError):
+            raise RoiError("provider_unavailable", 502) from None
+        image = next((part.inline_data.data for part in response.parts or []
+                      if not part.thought and part.inline_data and part.inline_data.data), None)
+        if image is None:
+            raise RoiError("mask_missing", 502)
+        usage = response.usage_metadata
+        return AreaMask(image, {
+            "input": usage.prompt_token_count or 0,
+            "output": (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0),
+            "image_output": sum(item.token_count or 0 for item in usage.candidates_tokens_details or []
+                                if item.modality == types.MediaModality.IMAGE),
+        } if usage else {})
+
     async def _generate(self, image: bytes, prompt: str, schema: dict,
                         context_image: bytes | None = None, *, system_prompt: str = SYSTEM_PROMPT) -> ProviderResult:
         config = types.GenerateContentConfig(
@@ -161,10 +196,8 @@ class GeminiProvider:
                 raise RoiError("malformed_output", 502, diagnostic=OutputDiagnostic.STREAM_UNEXPECTED_FINISH)
             return ProviderResult("".join(text_parts), finish_reason)
         except errors.APIError as error:
-            code = {400: "unsupported_request_or_settings", 401: "authentication_failed",
-                    403: "permission_denied", 404: "model_unavailable", 429: "rate_limited"}.get(
-                        error.code, "provider_unavailable")
-            raise RoiError(code, 502, error.code in {429, 500, 502, 503, 504}) from None
+            raise RoiError(API_ERRORS.get(error.code, "provider_unavailable"), 502,
+                           error.code in {429, 500, 502, 503, 504}) from None
         except GoogleAuthError:
             raise RoiError("authentication_failed", 502) from None
         except httpx.TimeoutException:

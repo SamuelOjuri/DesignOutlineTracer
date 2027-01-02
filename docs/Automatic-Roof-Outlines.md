@@ -301,6 +301,21 @@ availability. Restart the backend to load the new endpoint/prompts; restart or
 rebuild the frontend to load these changes. Do not reset budgets merely to retry
 a failed detection.
 
+`ROI_OUTLINE_AREA_CHECK` (default `off`) can be set to `record` to log whether a
+second model paints the same roof area. It never changes an outline and adds
+billable calls. Its trial on unseen drawings found nothing beyond the existing
+warnings, so leave it off. See
+[outline-area-check.md](roi-evaluation/outline-area-check.md). Using such masks
+as the outline itself did not beat the current workflow either; see
+[outline-mask-experiment.md](roi-evaluation/outline-mask-experiment.md). Letting
+Neon choose between labelled PDF lines on flagged edges did better on unseen
+drawings, but is not accurate enough to apply without review; see
+[outline-selective-refinement.md](roi-evaluation/outline-selective-refinement.md).
+
+Gemini Carbon at its default settings was slower and dearer than Neon at `low`,
+and no more accurate overall. See
+[neon-carbon-benchmark.md](roi-evaluation/neon-carbon-benchmark.md).
+
 ## Verification and remaining evaluation
 
 Offline tests cover crop transforms, stepped and rotated geometry, line fitting,

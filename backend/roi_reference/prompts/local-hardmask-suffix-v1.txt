@@ -1,0 +1,2 @@
+
+A binary editing mask is supplied with the image. Only its white band may change. It covers every place the edge could be; it is not itself the edge. Inside the band, fill only the pixels that belong to the insulation area.
